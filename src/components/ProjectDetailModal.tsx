@@ -28,7 +28,7 @@ import {
   loadCachedGallery,
   predecodeImageUrl,
 } from '../services/projectPreviewCache';
-import { stripFileExtension } from '../services/folderSync';
+import { stripFileExtension } from '../utils/fileName';
 
 interface ProjectDetailModalProps {
   project: ProjectItem | null;

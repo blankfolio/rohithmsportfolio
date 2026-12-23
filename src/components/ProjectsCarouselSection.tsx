@@ -9,7 +9,7 @@ import {
   useReducedMotion,
   MotionValue,
 } from 'motion/react';
-import { ArrowUpRight, ArrowLeft, ArrowRight, ImagePlus, Pause, Play, FolderSync, Layers } from 'lucide-react';
+import { ArrowUpRight, ArrowLeft, ArrowRight, ImagePlus, Pause, Play, Upload, Layers } from 'lucide-react';
 import { ProjectItem, ProjectCategory, ProjectMediaItem } from '../data/portfolioData';
 import { fetchProjectGalleryItems } from '../services/portfolioFirestore';
 import {
@@ -24,12 +24,11 @@ interface ProjectsCarouselSectionProps {
   activeFilter: ProjectCategory | 'ALL';
   isOwner: boolean;
   isLoadingProjects?: boolean;
-  isLiveWatchActive?: boolean;
   galleryRefreshToken?: number;
   onClearFilter: () => void;
   onOpenProject: (projectId: string, initialVisualIndex?: number) => void;
   onOpenViewAll: () => void;
-  onOpenFolderSync?: () => void;
+  onOpenUploadWork?: () => void;
 }
 
 interface VisualSlideInfo {
@@ -226,12 +225,11 @@ export function ProjectsCarouselSection({
   activeFilter,
   isOwner,
   isLoadingProjects = false,
-  isLiveWatchActive = false,
   galleryRefreshToken = 0,
   onClearFilter,
   onOpenProject,
   onOpenViewAll,
-  onOpenFolderSync,
+  onOpenUploadWork,
 }: ProjectsCarouselSectionProps) {
   const shouldReduceMotion = useReducedMotion();
   const sectionRef = useRef<HTMLElement>(null);
@@ -630,21 +628,15 @@ export function ProjectsCarouselSection({
           </div>
 
           <div className="ml-auto flex items-center gap-2.5">
-            {isOwner && onOpenFolderSync && (
+            {isOwner && onOpenUploadWork && (
               <button
                 type="button"
-                onClick={onOpenFolderSync}
+                onClick={onOpenUploadWork}
                 data-wave-ignore
-                className="inline-flex items-center gap-1.5 rounded-full border-[1.5px] border-dashed border-[var(--border-ink)] bg-transparent px-4 py-1.5 text-xs sm:text-sm font-extrabold tracking-wide text-[var(--ink-primary)] transition-colors duration-200 hover:border-[#DC2626] hover:bg-[#DC2626] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ink-primary)]"
+                className="inline-flex items-center gap-1.5 rounded-full border-[1.5px] border-[var(--border-ink)] bg-[var(--ink-primary)] px-4 py-1.5 text-xs sm:text-sm font-extrabold tracking-wide text-[var(--bg-surface)] transition-colors duration-200 hover:border-[#DC2626] hover:bg-[#DC2626] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ink-primary)]"
               >
-                <FolderSync className="h-3.5 w-3.5 stroke-[2.4]" aria-hidden="true" />
-                <span>SYNC PC FOLDER</span>
-                {isLiveWatchActive && (
-                  <span
-                    aria-label="Live auto-watch active"
-                    className="h-2 w-2 rounded-full bg-[#16A34A]"
-                  />
-                )}
+                <Upload className="h-3.5 w-3.5 stroke-[2.4]" aria-hidden="true" />
+                <span>UPLOAD WORK</span>
               </button>
             )}
 

@@ -7,7 +7,7 @@ import {
   ArrowUpRight,
   RotateCcw,
   Layers,
-  FolderSync,
+  Upload,
   LayoutGrid,
   FolderOpen,
 } from 'lucide-react';
@@ -34,7 +34,7 @@ interface AllProjectsModalProps {
   onSelectProject: (projectId: string, visualIndex?: number) => void;
   onAddProject: () => void;
   onResetProjects: () => void;
-  onOpenFolderSync?: () => void;
+  onOpenUploadWork?: () => void;
 }
 
 type BrowseMode = 'posters' | 'folders';
@@ -58,7 +58,7 @@ export function AllProjectsModal({
   onSelectProject,
   onAddProject,
   onResetProjects,
-  onOpenFolderSync,
+  onOpenUploadWork,
 }: AllProjectsModalProps) {
   const [filter, setFilter] = useState<ProjectCategory | 'ALL'>(initialFilter);
   const [browseMode, setBrowseMode] = useState<BrowseMode>('posters');
@@ -233,17 +233,17 @@ export function AllProjectsModal({
               <div className="flex items-center gap-2">
                 {isOwner && (
                   <>
-                    {onOpenFolderSync && (
+                    {onOpenUploadWork && (
                       <button
                         type="button"
                         onClick={() => {
                           onClose();
-                          onOpenFolderSync();
+                          onOpenUploadWork();
                         }}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-[var(--border-ink)] bg-transparent px-4 py-1.5 text-xs font-bold text-[var(--ink-primary)] transition-colors hover:border-[#DC2626] hover:bg-[#DC2626] hover:text-white whitespace-nowrap"
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-ink)] bg-[#DC2626] px-4 py-1.5 text-xs font-bold text-white transition-colors hover:bg-[#b91c1c] whitespace-nowrap"
                       >
-                        <FolderSync className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Sync PC Folder</span>
+                        <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Upload Work</span>
                       </button>
                     )}
 

@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import { flushSync } from 'react-dom';
 import { MotionConfig, AnimatePresence, motion } from 'motion/react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
-import { X, ShieldCheck, LogOut, FolderSync, Settings2, Trash2 } from 'lucide-react';
+import { X, ShieldCheck, LogOut, Upload, Settings2, Trash2 } from 'lucide-react';
 import { Navbar } from './components/Navbar';
 import { HeroSection } from './components/HeroSection';
 import { EditorialRibbon } from './components/EditorialRibbon';
@@ -18,10 +18,10 @@ import { ProjectDetailModal } from './components/ProjectDetailModal';
 import { AllProjectsModal } from './components/AllProjectsModal';
 import { HireMeModal } from './components/HireMeModal';
 import {
-  FolderSyncModal,
-  FolderSyncItemStatus,
-  FolderSyncProgress,
-} from './components/FolderSyncModal';
+  ManualUploadModal,
+  GroupUploadPayload,
+  IndividualUploadPayload,
+} from './components/ManualUploadModal';
 import { MagneticDotGrid } from './components/MagneticDotGrid';
 import { InitialLoader } from './components/InitialLoader';
 import { auth, googleProvider, OWNER_EMAIL } from './lib/firebase';
@@ -58,20 +58,6 @@ import {
   getMemoryCachedProjects,
   loadCachedProjects,
 } from './services/projectPreviewCache';
-import {
-  canUseDirectoryPicker,
-  clearDirectoryHandle,
-  ensureDirectoryReadPermission,
-  loadDirectoryHandle,
-  loadSavedFolderFingerprints,
-  openMainDirectoryPicker,
-  parseSubfoldersFromFileList,
-  readSubfoldersFromDirectoryHandle,
-  saveDirectoryHandle,
-  saveFolderFingerprints,
-  SavedDirectoryHandle,
-  ScannedMainFolderResult,
-} from './services/folderSync';
 import {
   ProjectItem,
   ProjectCategory,
@@ -131,24 +117,12 @@ export default function App() {
   const [viewAllOpen, setViewAllOpen] = useState(false);
   const [hireMeOpen, setHireMeOpen] = useState(false);
   const [ratingModalOpen, setRatingModalOpen] = useState(false);
-  const [folderSyncOpen, setFolderSyncOpen] = useState(false);
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [contactModalOpen, setContactModalOpen] = useState(false);
   const [editContactSignal, setEditContactSignal] = useState(0);
   const [ownerModalOpen, setOwnerModalOpen] = useState(false);
   const [showIntroLoader, setShowIntroLoader] = useState(true);
   const [theme, setTheme] = useState<ThemeMode>(() => loadStoredTheme());
-
-  const [connectedFolderName, setConnectedFolderName] = useState<string | null>(null);
-  const [liveWatchEnabled, setLiveWatchEnabled] = useState<boolean>(true);
-  const [folderProgress, setFolderProgress] = useState<FolderSyncProgress>({
-    active: false,
-    totalFolders: 0,
-    completedFolders: 0,
-    currentFolderName: '',
-  });
-  const [lastSyncedItems, setLastSyncedItems] = useState<FolderSyncItemStatus[]>([]);
-  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
-  const [folderSyncError, setFolderSyncError] = useState<string | null>(null);
 
   const [ratingSummary, setRatingSummary] = useState<PortfolioRatingSummary>({
     average: 0,
@@ -165,8 +139,6 @@ export default function App() {
 
   const seededAttemptedRef = useRef(false);
   const ratingsWipeAttemptedRef = useRef(false);
-  const directoryHandleRef = useRef<SavedDirectoryHandle | null>(null);
-  const syncInFlightRef = useRef(false);
   const projectsRef = useRef<ProjectItem[]>(projects);
   const firestoreProjectIdsRef = useRef<Set<string>>(new Set());
 
@@ -482,411 +454,185 @@ export default function App() {
     [selectedProjectId, visibleCarouselProjects, projects]
   );
 
-  const syncScannedFolders = useCallback(
+  const removeEmptyPlaceholders = useCallback(async () => {
+    const remoteIds = firestoreProjectIdsRef.current;
+    const emptyPlaceholderIds = projectsRef.current
+      .filter(
+        (p) =>
+          /^project-0[1-7]$/.test(p.id) &&
+          !p.imageUrl &&
+          !p.description &&
+          p.additionalImages.length === 0 &&
+          !(p.galleryCount && p.galleryCount > 0) &&
+          remoteIds.has(p.id)
+      )
+      .map((p) => p.id);
+
+    if (emptyPlaceholderIds.length > 0) {
+      await Promise.all(emptyPlaceholderIds.map((id) => deleteProjectRecord(id)));
+    }
+  }, []);
+
+  const runBoundedPool = useCallback(
+    async <T, R>(items: T[], limit: number, worker: (item: T, idx: number) => Promise<R>): Promise<R[]> => {
+      const results: R[] = new Array(items.length);
+      let cursor = 0;
+      const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (cursor < items.length) {
+          const i = cursor++;
+          results[i] = await worker(items[i], i);
+        }
+      });
+      await Promise.all(workers);
+      return results;
+    },
+    []
+  );
+
+  const handleUploadGroup = useCallback(
     async (
-      scan: ScannedMainFolderResult,
-      options: { onlyChanged: boolean; removeUnlinkedFolderDocs?: boolean }
+      payload: GroupUploadPayload,
+      onProgress: (label: string, completed: number, total: number) => void
     ) => {
-      if (!isOwner || !user || syncInFlightRef.current) return;
-      syncInFlightRef.current = true;
-      setFolderSyncError(null);
-
-      try {
-        if (scan.projects.length === 0) {
-          if (!options.onlyChanged) {
-            setFolderSyncError(
-              'No image folders were found inside the chosen main folder. Add images directly inside or in subfolders.'
-            );
-          }
-          return;
-        }
-
-        const savedFingerprints = loadSavedFolderFingerprints();
-        const nextFingerprints: Record<string, string> = { ...savedFingerprints };
-        const existingProjectsById = new Map(projectsRef.current.map((p) => [p.id, p]));
-        const remoteIds = firestoreProjectIdsRef.current;
-
-        const dirtySet = new Set<string>();
-        scan.projects.forEach((p) => {
-          const isDirty =
-            !options.onlyChanged ||
-            savedFingerprints[p.projectId] !== p.fingerprint ||
-            !remoteIds.has(p.projectId);
-          if (isDirty) dirtySet.add(p.projectId);
-        });
-
-        const statuses: Array<FolderSyncItemStatus | null> = new Array(scan.projects.length).fill(null);
-        let completedCount = 0;
-        let syncedAnyCount = 0;
-        let hadAnyFolderError = false;
-
-        if (dirtySet.size > 0) {
-          setFolderProgress({
-            active: true,
-            totalFolders: dirtySet.size,
-            completedFolders: 0,
-            currentFolderName: scan.projects.find((p) => dirtySet.has(p.projectId))?.folderName || '',
-            detail: `Preparing ${dirtySet.size} changed ${dirtySet.size === 1 ? 'folder' : 'folders'}...`,
-          });
-        }
-
-        const dirtyIndices: number[] = [];
-        scan.projects.forEach((scanned, idx) => {
-          const existing = existingProjectsById.get(scanned.projectId);
-          if (!dirtySet.has(scanned.projectId) && existing) {
-            statuses[idx] = {
-              projectId: scanned.projectId,
-              folderName: scanned.folderName,
-              category: existing.category,
-              imageCount: scanned.images.length,
-              status: 'skipped',
-            };
-          } else {
-            dirtyIndices.push(idx);
-          }
-        });
-
-        // Bounded concurrency pool: encode up to 4 images per folder and sync up to 2 folders in parallel
-        const runPool = async <T, R>(
-          items: T[],
-          limit: number,
-          worker: (item: T) => Promise<R>
-        ): Promise<R[]> => {
-          const results: R[] = new Array(items.length);
-          let cursor = 0;
-          const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-            while (cursor < items.length) {
-              const i = cursor++;
-              results[i] = await worker(items[i]);
-            }
-          });
-          await Promise.all(workers);
-          return results;
-        };
-
-        const totalToSync = dirtyIndices.length;
-
-        await runPool(dirtyIndices, 2, async (idx) => {
-          const scanned = scan.projects[idx];
-          const existing = existingProjectsById.get(scanned.projectId);
-
-          setFolderProgress({
-            active: true,
-            totalFolders: totalToSync,
-            completedFolders: completedCount,
-            currentFolderName: scanned.folderName,
-            detail: `Optimizing ${scanned.folderName} (${scanned.images.length} ${scanned.images.length === 1 ? 'image' : 'images'})...`,
-          });
-
-          try {
-            let skippedImages = 0;
-            const encodedResults = await runPool(scanned.images, 4, async (img) => {
-              try {
-                const dataUrl = await optimizeImageForFirestore(img.file, 420000, 1400);
-                return { imageUrl: dataUrl, caption: img.caption };
-              } catch (err) {
-                skippedImages += 1;
-                console.warn(`Skipped oversized/unreadable image "${img.file.name}":`, err);
-                return null;
-              }
-            });
-
-            const encodedImages = encodedResults.filter(
-              (item): item is { imageUrl: string; caption: string } => item !== null
-            );
-
-            if (encodedImages.length === 0) {
-              hadAnyFolderError = true;
-              statuses[idx] = {
-                projectId: scanned.projectId,
-                folderName: scanned.folderName,
-                category: existing?.category || scanned.inferredCategory,
-                imageCount: 0,
-                skippedImages,
-                status: 'error',
-                error: 'No readable images could be optimized in this folder.',
-              };
-            } else {
-              const coverImage =
-                options.onlyChanged && existing?.imageUrl && existing.imageUrl.length <= 850000
-                  ? { imageUrl: existing.imageUrl }
-                  : encodedImages[0];
-              const category = existing?.category || scanned.inferredCategory;
-              const slotNumber = existing?.slotNumber || String(idx + 1).padStart(2, '0');
-              const existingTitle = existing?.title?.trim() || '';
-              const preservedTitle =
-                existingTitle && !/^Project \d+$/i.test(existingTitle)
-                  ? existingTitle
-                  : scanned.folderName;
-
-              setFolderProgress({
-                active: true,
-                totalFolders: totalToSync,
-                completedFolders: completedCount,
-                currentFolderName: scanned.folderName,
-                detail: `Saving ${scanned.folderName}...`,
-              });
-
-              await syncFolderProjectToFirestore({
-                project: {
-                  id: scanned.projectId,
-                  slotNumber,
-                  title: preservedTitle,
-                  category,
-                  description: existing?.description || '',
-                  imageUrl: coverImage.imageUrl,
-                  additionalImages: [],
-                  galleryCount: encodedImages.length,
-                  year: existing?.year || '',
-                },
-                galleryImages: encodedImages,
-                orderIndex: idx,
-                ownerUid: user.uid,
-                existsInFirestore: remoteIds.has(scanned.projectId),
-              });
-
-              nextFingerprints[scanned.projectId] = scanned.fingerprint;
-              syncedAnyCount += 1;
-              statuses[idx] = {
-                projectId: scanned.projectId,
-                folderName: scanned.folderName,
-                category,
-                imageCount: encodedImages.length,
-                skippedImages: skippedImages > 0 ? skippedImages : undefined,
-                status: 'synced',
-              };
-            }
-          } catch (err) {
-            hadAnyFolderError = true;
-            statuses[idx] = {
-              projectId: scanned.projectId,
-              folderName: scanned.folderName,
-              category: existing?.category || scanned.inferredCategory,
-              imageCount: 0,
-              status: 'error',
-              error: err instanceof Error ? err.message : 'Failed to upload folder.',
-            };
-          } finally {
-            completedCount += 1;
-            setFolderProgress({
-              active: true,
-              totalFolders: totalToSync,
-              completedFolders: completedCount,
-              currentFolderName: scanned.folderName,
-              detail: `Completed ${completedCount} of ${totalToSync}...`,
-            });
-          }
-        });
-
-        const finalStatuses = statuses.filter((s): s is FolderSyncItemStatus => s !== null);
-
-        // Remove empty unpopulated boilerplate placeholders once folder projects exist
-        const hasSyncedAnyProject = finalStatuses.some((s) => s.imageCount > 0);
-        if (hasSyncedAnyProject) {
-          const emptyPlaceholderIds = projectsRef.current
-            .filter(
-              (p) =>
-                /^project-0[1-7]$/.test(p.id) &&
-                !p.imageUrl &&
-                !p.description &&
-                p.additionalImages.length === 0 &&
-                !(p.galleryCount && p.galleryCount > 0) &&
-                remoteIds.has(p.id)
-            )
-            .map((p) => p.id);
-
-          if (emptyPlaceholderIds.length > 0) {
-            await Promise.all(emptyPlaceholderIds.map((id) => deleteProjectRecord(id)));
-          }
-        }
-
-        let removedAnyFolder = false;
-        if (options.removeUnlinkedFolderDocs && scan.projects.length > 0 && !hadAnyFolderError) {
-          const activeFolderIds = new Set(scan.projects.map((p) => p.projectId));
-          const removedIds = Array.from(remoteIds).filter(
-            (id) => id.startsWith('dir_') && !activeFolderIds.has(id)
-          );
-          if (removedIds.length > 0) {
-            await Promise.all(removedIds.map((id) => deleteProjectRecord(id)));
-            removedIds.forEach((id) => {
-              delete nextFingerprints[id];
-            });
-            removedAnyFolder = true;
-          }
-        }
-
-        saveFolderFingerprints(nextFingerprints);
-        if (syncedAnyCount > 0 || removedAnyFolder) {
-          setGalleryRefreshToken((n) => n + 1);
-        }
-        setLastSyncedItems(finalStatuses);
-        setLastSyncedAt(new Date());
-
-        if (hadAnyFolderError) {
-          setFolderSyncError(
-            'Some folders or images could not be synced. Check the highlighted items below.'
-          );
-        }
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Folder sync failed.';
-        setFolderSyncError(message);
-      } finally {
-        setFolderProgress({
-          active: false,
-          totalFolders: 0,
-          completedFolders: 0,
-          currentFolderName: '',
-          detail: '',
-        });
-        syncInFlightRef.current = false;
+      if (!isOwner || !user) {
+        throw new Error('Sign in as portfolio owner to upload work.');
       }
-    },
-    [isOwner, user]
-  );
 
-  const handleConnectLiveDirectory = useCallback(async () => {
-    if (!isOwner || !user) return;
-    setFolderSyncError(null);
-    try {
-      const handle = await openMainDirectoryPicker();
-      const granted = await ensureDirectoryReadPermission(handle, true);
-      if (!granted) {
-        setFolderSyncError('Folder read permission was denied.');
-        return;
-      }
-      directoryHandleRef.current = handle;
-      setConnectedFolderName(handle.name);
-      setLiveWatchEnabled(true);
-      await saveDirectoryHandle(handle);
+      const totalSteps = payload.items.length + 1;
+      let done = 0;
+      onProgress(`Optimizing ${payload.items.length} event images...`, 0, totalSteps);
 
-      const scan = await readSubfoldersFromDirectoryHandle(handle);
-      await syncScannedFolders(scan, { onlyChanged: true, removeUnlinkedFolderDocs: true });
-    } catch (err) {
-      const name = err instanceof Error ? err.name : '';
-      if (name === 'AbortError') return;
-      if (name === 'SecurityError' || (err instanceof Error && err.message === 'DIRECTORY_PICKER_UNSUPPORTED')) {
-        setFolderSyncError(
-          'Live folder linking is blocked in this preview frame or browser. Use "Upload Folder (Quick)" below to import all subfolders automatically.'
-        );
-        return;
-      }
-      setFolderSyncError(err instanceof Error ? err.message : 'Could not open folder picker.');
-    }
-  }, [isOwner, user, syncScannedFolders]);
-
-  const handleUploadFromFileList = useCallback(
-    async (files: FileList) => {
-      if (!isOwner || !user) return;
-      setFolderSyncError(null);
-      const scan = parseSubfoldersFromFileList(files);
-      setConnectedFolderName(scan.mainFolderName);
-      await syncScannedFolders(scan, { onlyChanged: true });
-    },
-    [isOwner, user, syncScannedFolders]
-  );
-
-  const handleSyncNow = useCallback(async () => {
-    if (!isOwner || !user || !directoryHandleRef.current) return;
-    setFolderSyncError(null);
-    try {
-      const granted = await ensureDirectoryReadPermission(directoryHandleRef.current, true);
-      if (!granted) {
-        setFolderSyncError('Read permission expired. Reconnect the main folder to grant access.');
-        return;
-      }
-      const scan = await readSubfoldersFromDirectoryHandle(directoryHandleRef.current);
-      await syncScannedFolders(scan, { onlyChanged: true, removeUnlinkedFolderDocs: true });
-    } catch (err) {
-      setFolderSyncError(err instanceof Error ? err.message : 'Failed to read linked folder.');
-    }
-  }, [isOwner, user, syncScannedFolders]);
-
-  const handleForceResync = useCallback(async () => {
-    if (!isOwner || !user || !directoryHandleRef.current) return;
-    setFolderSyncError(null);
-    try {
-      const granted = await ensureDirectoryReadPermission(directoryHandleRef.current, true);
-      if (!granted) {
-        setFolderSyncError('Read permission expired. Reconnect the main folder to grant access.');
-        return;
-      }
-      const scan = await readSubfoldersFromDirectoryHandle(directoryHandleRef.current);
-      await syncScannedFolders(scan, { onlyChanged: false, removeUnlinkedFolderDocs: true });
-    } catch (err) {
-      setFolderSyncError(err instanceof Error ? err.message : 'Failed to read linked folder.');
-    }
-  }, [isOwner, user, syncScannedFolders]);
-
-  const handleDisconnectFolder = useCallback(async () => {
-    directoryHandleRef.current = null;
-    setConnectedFolderName(null);
-    setLastSyncedItems([]);
-    setLastSyncedAt(null);
-    setFolderSyncError(null);
-    await clearDirectoryHandle();
-  }, []);
-
-  const handleToggleLiveWatch = useCallback(() => {
-    setLiveWatchEnabled((prev) => !prev);
-  }, []);
-
-  // Restore saved PC folder handle on owner login
-  useEffect(() => {
-    if (!isOwner || !user) {
-      directoryHandleRef.current = null;
-      setConnectedFolderName(null);
-      return;
-    }
-
-    let cancelled = false;
-    const restoreHandle = async () => {
-      try {
-        const saved = await loadDirectoryHandle();
-        if (!saved || cancelled) return;
-        directoryHandleRef.current = saved;
-        setConnectedFolderName(saved.name);
-
-        const alreadyGranted = await ensureDirectoryReadPermission(saved, false);
-        if (alreadyGranted && !cancelled) {
-          const scan = await readSubfoldersFromDirectoryHandle(saved);
-          if (!cancelled) {
-            await syncScannedFolders(scan, { onlyChanged: true, removeUnlinkedFolderDocs: true });
-          }
-        }
-      } catch (err) {
-        console.warn('Could not restore linked folder handle:', err);
-      }
-    };
-
-    void restoreHandle();
-    return () => {
-      cancelled = true;
-    };
-  }, [isOwner, user, syncScannedFolders]);
-
-  // Live Auto-Watch polling every 10 seconds when tab is visible and a live folder handle is connected
-  useEffect(() => {
-    if (!isOwner || !user || !liveWatchEnabled || !connectedFolderName) return;
-    if (!directoryHandleRef.current) return;
-
-    const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      const handle = directoryHandleRef.current;
-      if (!handle || syncInFlightRef.current) return;
-      void (async () => {
+      const encoded = await runBoundedPool(payload.items, 4, async (entry, idx) => {
         try {
-          const granted = await ensureDirectoryReadPermission(handle, false);
-          if (!granted) return;
-          const scan = await readSubfoldersFromDirectoryHandle(handle);
-          await syncScannedFolders(scan, { onlyChanged: true, removeUnlinkedFolderDocs: true });
+          const imageUrl = await optimizeImageForFirestore(entry.file, 420000, 1400);
+          done += 1;
+          onProgress(`Optimized ${done} of ${payload.items.length}...`, done, totalSteps);
+          return { imageUrl, caption: entry.caption, originalIndex: idx };
         } catch (err) {
-          console.warn('Live folder watch error:', err);
+          done += 1;
+          console.warn(`Skipped unreadable image "${entry.file.name}":`, err);
+          return null;
         }
-      })();
-    }, 10000);
+      });
 
-    return () => window.clearInterval(timer);
-  }, [isOwner, user, liveWatchEnabled, connectedFolderName, syncScannedFolders]);
+      const validImages = encoded.filter(
+        (item): item is { imageUrl: string; caption: string; originalIndex: number } => item !== null
+      );
+      if (validImages.length === 0) {
+        throw new Error('None of the selected images could be processed.');
+      }
+
+      // Order chosen cover first so it stays the preview cover everywhere
+      const chosenCover =
+        validImages.find((img) => img.originalIndex === payload.coverIndex) || validImages[0];
+      const orderedGallery = [
+        chosenCover,
+        ...validImages.filter((img) => img.originalIndex !== chosenCover.originalIndex),
+      ].map(({ imageUrl, caption }) => ({ imageUrl, caption }));
+
+      const nextOrderIndex =
+        projectsRef.current.reduce((max, p) => Math.max(max, p.orderIndex ?? 0), -1) + 1;
+      const slug = payload.groupTitle
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 48);
+      const projectId = `evt_${slug || 'event'}_${Date.now().toString(36)}`;
+      const slotNumber = String(projectsRef.current.length + 1).padStart(2, '0');
+
+      onProgress(`Publishing "${payload.groupTitle}"...`, done, totalSteps);
+
+      await syncFolderProjectToFirestore({
+        project: {
+          id: projectId,
+          slotNumber,
+          title: payload.groupTitle,
+          category: payload.category,
+          description: payload.description,
+          imageUrl: chosenCover.imageUrl,
+          additionalImages: [],
+          galleryCount: orderedGallery.length,
+          year: payload.year,
+        },
+        galleryImages: orderedGallery,
+        orderIndex: nextOrderIndex,
+        ownerUid: user.uid,
+        existsInFirestore: false,
+        skipExistingGalleryRead: true,
+      });
+
+      await removeEmptyPlaceholders();
+      setGalleryRefreshToken((n) => n + 1);
+      onProgress('Done', totalSteps, totalSteps);
+    },
+    [isOwner, user, runBoundedPool, removeEmptyPlaceholders]
+  );
+
+  const handleUploadIndividual = useCallback(
+    async (
+      payload: IndividualUploadPayload,
+      onProgress: (label: string, completed: number, total: number) => void
+    ) => {
+      if (!isOwner || !user) {
+        throw new Error('Sign in as portfolio owner to upload work.');
+      }
+
+      const total = payload.items.length;
+      let completed = 0;
+      const baseOrderIndex =
+        projectsRef.current.reduce((max, p) => Math.max(max, p.orderIndex ?? 0), -1) + 1;
+      const baseSlotCount = projectsRef.current.length;
+
+      onProgress(`Uploading ${total} separate ${total === 1 ? 'work' : 'works'}...`, 0, total);
+
+      let uploadedCount = 0;
+      await runBoundedPool(payload.items, 3, async (entry, idx) => {
+        try {
+          const imageUrl = await optimizeImageForFirestore(entry.file, 420000, 1400);
+          const slug = entry.title
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '_')
+            .replace(/^_+|_+$/g, '')
+            .slice(0, 40);
+          const projectId = `work_${slug || 'item'}_${Date.now().toString(36)}_${idx}`;
+          const slotNumber = String(baseSlotCount + idx + 1).padStart(2, '0');
+
+          await syncFolderProjectToFirestore({
+            project: {
+              id: projectId,
+              slotNumber,
+              title: entry.title,
+              category: entry.category,
+              description: '',
+              imageUrl,
+              additionalImages: [],
+              galleryCount: 1,
+              year: payload.year,
+            },
+            galleryImages: [{ imageUrl, caption: entry.title }],
+            orderIndex: baseOrderIndex + idx,
+            ownerUid: user.uid,
+            existsInFirestore: false,
+            skipExistingGalleryRead: true,
+          });
+          uploadedCount += 1;
+        } catch (err) {
+          console.warn(`Skipped image "${entry.file.name}":`, err);
+        } finally {
+          completed += 1;
+          onProgress(`Uploaded ${completed} of ${total}...`, completed, total);
+        }
+      });
+
+      if (uploadedCount === 0) {
+        throw new Error('None of the selected images could be uploaded.');
+      }
+
+      await removeEmptyPlaceholders();
+      setGalleryRefreshToken((n) => n + 1);
+    },
+    [isOwner, user, runBoundedPool, removeEmptyPlaceholders]
+  );
 
   const handleUpdateAvailability = useCallback(
     async (status: AvailabilityStatus) => {
@@ -1134,9 +880,6 @@ export default function App() {
               activeFilter={activeFilter}
               isOwner={isOwner}
               isLoadingProjects={projectsInDb === null && projects.length === 0}
-              isLiveWatchActive={Boolean(
-                isOwner && liveWatchEnabled && connectedFolderName && directoryHandleRef.current
-              )}
               galleryRefreshToken={galleryRefreshToken}
               onClearFilter={() => setActiveFilter('ALL')}
               onOpenProject={(id, visualIdx = 0) => {
@@ -1144,7 +887,7 @@ export default function App() {
                 setSelectedProjectId(id);
               }}
               onOpenViewAll={() => setViewAllOpen(true)}
-              onOpenFolderSync={() => setFolderSyncOpen(true)}
+              onOpenUploadWork={() => setUploadModalOpen(true)}
             />
             <AboutSection />
             <RatingSection
@@ -1204,25 +947,14 @@ export default function App() {
           }}
           onAddProject={handleAddProject}
           onResetProjects={handleResetProjects}
-          onOpenFolderSync={() => setFolderSyncOpen(true)}
+          onOpenUploadWork={() => setUploadModalOpen(true)}
         />
 
-        <FolderSyncModal
-          isOpen={folderSyncOpen}
-          connectedFolderName={connectedFolderName}
-          liveWatchEnabled={liveWatchEnabled}
-          canUseLiveDirectoryPicker={canUseDirectoryPicker()}
-          progress={folderProgress}
-          lastSyncedItems={lastSyncedItems}
-          lastSyncedAt={lastSyncedAt}
-          errorMessage={folderSyncError}
-          onClose={() => setFolderSyncOpen(false)}
-          onConnectLiveDirectory={handleConnectLiveDirectory}
-          onUploadFromFileList={handleUploadFromFileList}
-          onSyncNow={handleSyncNow}
-          onForceResync={handleForceResync}
-          onToggleLiveWatch={handleToggleLiveWatch}
-          onDisconnectFolder={handleDisconnectFolder}
+        <ManualUploadModal
+          isOpen={uploadModalOpen}
+          onClose={() => setUploadModalOpen(false)}
+          onUploadGroup={handleUploadGroup}
+          onUploadIndividual={handleUploadIndividual}
         />
 
         <HireMeModal
@@ -1318,12 +1050,12 @@ export default function App() {
                         type="button"
                         onClick={() => {
                           closeOwnerModal();
-                          setFolderSyncOpen(true);
+                          setUploadModalOpen(true);
                         }}
                         className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--ink-primary)] px-4 py-2.5 text-xs font-extrabold uppercase tracking-wider text-[var(--bg-surface)] transition-colors hover:bg-[#DC2626] hover:text-white"
                       >
-                        <FolderSync className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Sync Projects from PC Folder</span>
+                        <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Upload Work</span>
                       </button>
 
                       <button
