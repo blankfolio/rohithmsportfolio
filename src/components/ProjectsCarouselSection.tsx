@@ -9,7 +9,7 @@ import {
   useReducedMotion,
   MotionValue,
 } from 'motion/react';
-import { ArrowUpRight, ArrowLeft, ArrowRight, ImagePlus, Pause, Play, Upload, Layers } from 'lucide-react';
+import { ArrowUpRight, ArrowLeft, ArrowRight, ImagePlus, Pause, Play, Upload } from 'lucide-react';
 import { ProjectItem, ProjectCategory, ProjectMediaItem } from '../data/portfolioData';
 import { fetchProjectGalleryItems } from '../services/portfolioFirestore';
 import {
@@ -18,6 +18,7 @@ import {
   predecodeImageUrl,
 } from '../services/projectPreviewCache';
 import { dedupeProjects } from '../utils/dedupeProjects';
+import { isCollectionProject } from '../utils/collections';
 
 interface ProjectsCarouselSectionProps {
   projects: ProjectItem[];
@@ -63,7 +64,10 @@ function interpolateCurve(val: number, points: ReadonlyArray<readonly [number, n
 interface CarouselSlideItem {
   slideKey: string;
   project: ProjectItem;
-  occurrenceIndex: number;
+  visualIndex: number;
+  src: string;
+  caption: string;
+  isInCollection: boolean;
 }
 
 interface CarouselCardProps {
@@ -71,8 +75,8 @@ interface CarouselCardProps {
   project: ProjectItem;
   index: number;
   total: number;
-  coverSrc: string;
-  folderItemCount: number;
+  imageSrc: string;
+  altText: string;
   smoothIndex: MotionValue<number>;
   isCenter: boolean;
   isOwner: boolean;
@@ -80,12 +84,11 @@ interface CarouselCardProps {
 }
 
 function CarouselCard({
-  slideKey,
   project,
   index,
   total,
-  coverSrc,
-  folderItemCount,
+  imageSrc,
+  altText,
   smoothIndex,
   isCenter,
   isOwner,
@@ -146,7 +149,7 @@ function CarouselCard({
     ]);
   });
 
-  const activeCoverSrc = coverSrc;
+  const activeCoverSrc = imageSrc;
 
   return (
     <motion.article
@@ -164,7 +167,7 @@ function CarouselCard({
         <div className="relative h-full w-full overflow-hidden rounded-[20px] sm:rounded-[24px]">
           <img
             src={activeCoverSrc}
-            alt={project.title || `Project ${project.slotNumber}`}
+            alt={altText}
             draggable={false}
             loading="eager"
             decoding="async"
@@ -180,15 +183,6 @@ function CarouselCard({
             style={{ opacity: veilOpacity }}
             className="pointer-events-none absolute inset-0 bg-[#111111]"
           />
-          {folderItemCount > 1 && (
-            <span
-              aria-label={`Folder with ${folderItemCount} works`}
-              className="pointer-events-none absolute bottom-3 right-3 inline-flex items-center gap-1 rounded-md border border-white/25 bg-black/75 px-2 py-0.5 text-[10px] font-extrabold tracking-wider text-white"
-            >
-              <Layers className="h-3 w-3" aria-hidden="true" />
-              <span className="tabular-nums">{folderItemCount}</span>
-            </span>
-          )}
         </div>
       ) : (
         <div className="flex h-full w-full flex-col items-center justify-between p-5 sm:p-6 text-center">
@@ -308,19 +302,52 @@ export function ProjectsCarouselSection({
     return map;
   }, [visualsByProjectId]);
 
-  // Show strictly one copy of each isolated work and each folder's selected cover — never duplicate or cycle inner images
+  // Surface every single unique image across all works and collections directly on the site (zero duplicates)
   const carouselSlides = useMemo<CarouselSlideItem[]>(() => {
     const filtered =
       activeFilter === 'ALL' ? projects : projects.filter((p) => p.category === activeFilter);
     if (filtered.length === 0) return [];
 
-    const unique = dedupeProjects(filtered);
-    return unique.map((source) => ({
-      slideKey: source.id,
-      project: source,
-      occurrenceIndex: 0,
-    }));
-  }, [projects, activeFilter]);
+    const uniqueProjects = dedupeProjects(filtered);
+    const seenGlobal = new Set<string>();
+    const slides: CarouselSlideItem[] = [];
+
+    for (const source of uniqueProjects) {
+      const visuals = visualsByProjectId.get(source.id) || [];
+      const inCollection = isCollectionProject(source, visuals.length);
+
+      if (visuals.length === 0) {
+        if (source.id.startsWith('col_')) {
+          continue;
+        }
+        slides.push({
+          slideKey: `${source.id}-empty`,
+          project: source,
+          visualIndex: 0,
+          src: '',
+          caption: '',
+          isInCollection: inCollection,
+        });
+        continue;
+      }
+
+      visuals.forEach((visual, visualIndex) => {
+        const key = visual.src.trim();
+        if (!key || seenGlobal.has(key)) return;
+        seenGlobal.add(key);
+        slides.push({
+          slideKey: `${source.id}-v-${visualIndex}`,
+          project: source,
+          visualIndex,
+          src: visual.src,
+          caption: visual.caption,
+          isInCollection: inCollection,
+        });
+      });
+    }
+
+    return slides;
+  }, [projects, activeFilter, visualsByProjectId]);
 
   const initialIndex = Math.floor(carouselSlides.length / 2);
   const [virtualIndex, setVirtualIndex] = useState(initialIndex);
@@ -416,15 +443,25 @@ export function ProjectsCarouselSection({
   }, [projects, isOwner]);
 
   useEffect(() => {
-    if (prevFilterRef.current !== activeFilter || prevTotalRef.current !== carouselSlides.length) {
-      prevFilterRef.current = activeFilter;
-      prevTotalRef.current = carouselSlides.length;
+    const filterChanged = prevFilterRef.current !== activeFilter;
+    const becamePopulated = prevTotalRef.current === 0 && carouselSlides.length > 0;
+    const shrankBelow = carouselSlides.length > 0 && virtualIndex >= carouselSlides.length;
+
+    prevFilterRef.current = activeFilter;
+    prevTotalRef.current = carouselSlides.length;
+
+    if (filterChanged || becamePopulated) {
       const centerIdx = Math.floor(carouselSlides.length / 2);
       setVirtualIndex(centerIdx);
       targetProgress.set(centerIdx);
       smoothIndex.jump(centerIdx);
+    } else if (shrankBelow) {
+      const clamped = Math.max(0, carouselSlides.length - 1);
+      setVirtualIndex(clamped);
+      targetProgress.set(clamped);
+      smoothIndex.jump(clamped);
     }
-  }, [activeFilter, carouselSlides.length, targetProgress, smoothIndex]);
+  }, [activeFilter, carouselSlides.length, virtualIndex, targetProgress, smoothIndex]);
 
   const safeIndex =
     carouselSlides.length > 0
@@ -529,11 +566,11 @@ export function ProjectsCarouselSection({
     }
   };
 
-  const handleCardSelect = (project: ProjectItem, index: number) => {
+  const handleCardSelect = (slide: CarouselSlideItem, index: number) => {
     if (hasDraggedRef.current || carouselSlides.length === 0) return;
     const delta = getCircularDelta(index, safeIndex, carouselSlides.length);
     if (delta === 0) {
-      onOpenProject(project.id, 0);
+      onOpenProject(slide.project.id, slide.visualIndex);
     } else {
       stepCarousel(delta);
     }
@@ -784,13 +821,11 @@ export function ProjectsCarouselSection({
                   </div>
                 ) : (
                   carouselSlides.map((slide, idx) => {
-                    const { project, slideKey } = slide;
-                    const covers = coversByProjectId.get(project.id) || [];
-                    const selectedCoverSrc = project.imageUrl || covers[0] || '';
-                    const folderItemCount = Math.max(
-                      covers.length,
-                      project.galleryCount || 0
-                    );
+                    const { project, slideKey, src, caption } = slide;
+                    const altText =
+                      caption && caption.toLowerCase() !== project.title.toLowerCase()
+                        ? `${caption} — ${project.title}`
+                        : project.title || `Project ${project.slotNumber}`;
 
                     return (
                       <CarouselCard
@@ -799,12 +834,12 @@ export function ProjectsCarouselSection({
                         project={project}
                         index={idx}
                         total={carouselSlides.length}
-                        coverSrc={selectedCoverSrc}
-                        folderItemCount={folderItemCount}
+                        imageSrc={src}
+                        altText={altText}
                         smoothIndex={smoothIndex}
                         isCenter={idx === safeIndex}
                         isOwner={isOwner}
-                        onSelect={() => handleCardSelect(project, idx)}
+                        onSelect={() => handleCardSelect(slide, idx)}
                       />
                     );
                   })
@@ -814,22 +849,24 @@ export function ProjectsCarouselSection({
           </div>
         </motion.div>
 
-        {/* Active Folder Main Heading & Cover Poster Sub Heading */}
+        {/* Active Image Title & Quiet Collection Metadata */}
         {carouselSlides.length > 0 && (() => {
           const activeSlide = carouselSlides[safeIndex];
           const activeProject = activeSlide?.project;
-          const activeVisuals = activeProject
-            ? visualsByProjectId.get(activeProject.id) || []
-            : [];
-          const activeCoverVisual = activeVisuals[0] || null;
-          const mainHeading =
+          const collectionTitle =
             activeProject?.title?.trim() ||
             (activeProject ? `Project ${activeProject.slotNumber}` : '');
-          const rawSubHeading = activeCoverVisual?.caption?.trim() || '';
-          const subHeading =
-            rawSubHeading && rawSubHeading.toLowerCase() !== mainHeading.toLowerCase()
-              ? rawSubHeading
-              : '';
+          const imageTitle = activeSlide?.caption?.trim() || '';
+          const hasDistinctImageTitle =
+            Boolean(imageTitle) && imageTitle.toLowerCase() !== collectionTitle.toLowerCase();
+          const mainHeading = hasDistinctImageTitle ? imageTitle : collectionTitle;
+          const subParts: string[] = [];
+          if (activeSlide?.isInCollection && hasDistinctImageTitle && collectionTitle) {
+            subParts.push(collectionTitle);
+          }
+          if (activeProject?.category) {
+            subParts.push(activeProject.category);
+          }
 
           return (
             <div className="mt-5 sm:mt-6 min-h-[48px] text-center">
@@ -845,15 +882,11 @@ export function ProjectsCarouselSection({
                   <h3 className="text-base sm:text-lg lg:text-xl font-black tracking-tight text-[var(--ink-primary)] leading-tight truncate max-w-full">
                     {mainHeading}
                   </h3>
-                  {subHeading ? (
-                    <p className="text-xs sm:text-sm font-semibold text-[var(--ink-secondary)] leading-snug truncate max-w-full">
-                      {subHeading}
+                  {subParts.length > 0 && (
+                    <p className="text-[11px] font-bold tracking-[0.12em] text-[var(--ink-muted)] leading-snug truncate max-w-full">
+                      {subParts.join(' · ')}
                     </p>
-                  ) : activeProject?.category ? (
-                    <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-[var(--ink-muted)] leading-snug">
-                      {activeProject.category}
-                    </p>
-                  ) : null}
+                  )}
                 </motion.div>
               </AnimatePresence>
             </div>

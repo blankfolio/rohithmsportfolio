@@ -1,51 +1,67 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X,
   Upload,
-  Layers,
   ImagePlus,
-  Star,
   Trash2,
   AlertCircle,
   Check,
+  FolderPlus,
+  LayoutGrid,
+  Plus,
+  Square,
 } from 'lucide-react';
 import { PROJECT_CATEGORIES, ProjectCategory } from '../data/portfolioData';
+import { CollectionOption } from '../utils/collections';
 import { stripFileExtension } from '../utils/fileName';
 
-export type UploadMode = 'group' | 'individual';
+export type CollectionTarget =
+  | { kind: 'standalone' }
+  | { kind: 'existing'; collectionId: string }
+  | {
+      kind: 'new';
+      title: string;
+      category: ProjectCategory;
+      year: string;
+      description: string;
+    };
 
-export interface ManualUploadItemDraft {
+export interface UploadWorkItemInput {
+  file: File;
+  title: string;
+  category: ProjectCategory;
+  /**
+   * Optional per-image destination override:
+   * - undefined: use top-level target
+   * - 'standalone': keep this image separate
+   * - existing collectionId string: save into that existing collection
+   */
+  destinationOverride?: 'standalone' | string;
+}
+
+export interface ManualUploadPayload {
+  target: CollectionTarget;
+  year: string;
+  items: UploadWorkItemInput[];
+}
+
+interface ManualUploadItemDraft {
   localId: string;
   file: File;
   previewUrl: string;
   title: string;
   category: ProjectCategory;
-}
-
-export interface GroupUploadPayload {
-  groupTitle: string;
-  category: ProjectCategory;
-  year: string;
-  description: string;
-  coverIndex: number;
-  items: Array<{ file: File; caption: string }>;
-}
-
-export interface IndividualUploadPayload {
-  year: string;
-  items: Array<{ file: File; title: string; category: ProjectCategory }>;
+  destinationOverride: string; // '' = use default, 'standalone' = separate, else collectionId
 }
 
 interface ManualUploadModalProps {
   isOpen: boolean;
+  collections: CollectionOption[];
+  initialCollectionId?: string | null;
   onClose: () => void;
-  onUploadGroup: (
-    payload: GroupUploadPayload,
-    onProgress: (label: string, completed: number, total: number) => void
-  ) => Promise<void>;
-  onUploadIndividual: (
-    payload: IndividualUploadPayload,
+  onUpload: (
+    payload: ManualUploadPayload,
     onProgress: (label: string, completed: number, total: number) => void
   ) => Promise<void>;
 }
@@ -58,19 +74,25 @@ function isSupportedImage(file: File): boolean {
   return IMAGE_EXT_REGEX.test(file.name);
 }
 
+type DestinationMode = 'standalone' | 'existing' | 'new';
+
 export function ManualUploadModal({
   isOpen,
+  collections,
+  initialCollectionId = null,
   onClose,
-  onUploadGroup,
-  onUploadIndividual,
+  onUpload,
 }: ManualUploadModalProps) {
-  const [mode, setMode] = useState<UploadMode>('group');
-  const [items, setItems] = useState<ManualUploadItemDraft[]>([]);
-  const [coverId, setCoverId] = useState<string | null>(null);
-  const [groupTitle, setGroupTitle] = useState('');
+  const [destinationMode, setDestinationMode] = useState<DestinationMode>('standalone');
+  const [selectedCollectionId, setSelectedCollectionId] = useState<string>('');
+  const [newCollectionName, setNewCollectionName] = useState('');
+  const [newCollectionCategory, setNewCollectionCategory] =
+    useState<ProjectCategory>('POSTERS DESIGNS');
+  const [newCollectionDescription, setNewCollectionDescription] = useState('');
   const [defaultCategory, setDefaultCategory] = useState<ProjectCategory>('POSTERS DESIGNS');
   const [year, setYear] = useState('');
-  const [description, setDescription] = useState('');
+
+  const [items, setItems] = useState<ManualUploadItemDraft[]>([]);
   const [isDragOver, setIsDragOver] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -87,6 +109,11 @@ export function ManualUploadModal({
     itemsRef.current = items;
   }, [items]);
 
+  const selectedCollection = useMemo(
+    () => collections.find((c) => c.id === selectedCollectionId) || null,
+    [collections, selectedCollectionId]
+  );
+
   const revokeAllPreviews = useCallback((list: ManualUploadItemDraft[]) => {
     list.forEach((item) => {
       try {
@@ -100,10 +127,11 @@ export function ManualUploadModal({
   const resetForm = useCallback(() => {
     revokeAllPreviews(itemsRef.current);
     setItems([]);
-    setCoverId(null);
-    setGroupTitle('');
+    setDestinationMode('standalone');
+    setSelectedCollectionId('');
+    setNewCollectionName('');
+    setNewCollectionDescription('');
     setYear('');
-    setDescription('');
     setErrorMessage(null);
     setIsDragOver(false);
     setProgress({ label: '', completed: 0, total: 0 });
@@ -112,8 +140,17 @@ export function ManualUploadModal({
   useEffect(() => {
     if (!isOpen) {
       resetForm();
+      return;
     }
-  }, [isOpen, resetForm]);
+    if (initialCollectionId) {
+      const targetCol = collections.find((c) => c.id === initialCollectionId);
+      if (targetCol) {
+        setDestinationMode('existing');
+        setSelectedCollectionId(targetCol.id);
+        setDefaultCategory(targetCol.category);
+      }
+    }
+  }, [isOpen, initialCollectionId, collections, resetForm]);
 
   useEffect(() => {
     return () => {
@@ -139,41 +176,38 @@ export function ManualUploadModal({
       }
 
       setErrorMessage(null);
+      const effectiveCategory =
+        destinationMode === 'new'
+          ? newCollectionCategory
+          : destinationMode === 'existing' && selectedCollection
+            ? selectedCollection.category
+            : defaultCategory;
+
       const added: ManualUploadItemDraft[] = valid.map((file, idx) => ({
         localId: `${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
         file,
         previewUrl: URL.createObjectURL(file),
         title: stripFileExtension(file.name),
-        category: defaultCategory,
+        category: effectiveCategory,
+        destinationOverride: '',
       }));
 
-      setItems((prev) => {
-        const next = [...prev, ...added];
-        if (!coverId && next.length > 0) {
-          setCoverId(next[0].localId);
-        }
-        return next;
-      });
+      setItems((prev) => [...prev, ...added]);
     },
-    [coverId, defaultCategory]
+    [destinationMode, newCollectionCategory, selectedCollection, defaultCategory]
   );
 
   const handleRemoveItem = (localId: string) => {
-    setItems((prev) => {
-      const target = prev.find((i) => i.localId === localId);
-      if (target) {
-        try {
-          URL.revokeObjectURL(target.previewUrl);
-        } catch {
-          // Ignore revoke errors
-        }
+    const current = itemsRef.current;
+    const target = current.find((i) => i.localId === localId);
+    if (target) {
+      try {
+        URL.revokeObjectURL(target.previewUrl);
+      } catch {
+        // Ignore revoke errors
       }
-      const next = prev.filter((i) => i.localId !== localId);
-      if (coverId === localId) {
-        setCoverId(next[0]?.localId || null);
-      }
-      return next;
-    });
+    }
+    setItems(current.filter((i) => i.localId !== localId));
   };
 
   const handleTitleChange = (localId: string, nextTitle: string) => {
@@ -190,12 +224,37 @@ export function ManualUploadModal({
     );
   };
 
+  const handleItemDestinationChange = (localId: string, nextDest: string) => {
+    setItems((prev) =>
+      prev.map((item) =>
+        item.localId === localId ? { ...item, destinationOverride: nextDest } : item
+      )
+    );
+  };
+
   const handleDefaultCategoryChange = (nextCategory: ProjectCategory) => {
     setDefaultCategory(nextCategory);
-    if (mode === 'individual') {
-      setItems((prev) => prev.map((item) => ({ ...item, category: nextCategory })));
-    }
+    setItems((prev) => prev.map((item) => ({ ...item, category: nextCategory })));
   };
+
+  const handlePickExistingCollection = (col: CollectionOption) => {
+    setDestinationMode('existing');
+    setSelectedCollectionId(col.id);
+    setDefaultCategory(col.category);
+    setErrorMessage(null);
+  };
+
+  const destinationSummary = useMemo(() => {
+    if (destinationMode === 'new') {
+      return newCollectionName.trim()
+        ? `New collection "${newCollectionName.trim()}"`
+        : 'New collection';
+    }
+    if (destinationMode === 'existing' && selectedCollection) {
+      return selectedCollection.title;
+    }
+    return 'Standalone works';
+  }, [destinationMode, newCollectionName, selectedCollection]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -206,45 +265,46 @@ export function ManualUploadModal({
       return;
     }
 
-    if (mode === 'group' && !groupTitle.trim()) {
-      setErrorMessage('Enter a title for this group or event.');
+    if (destinationMode === 'existing' && !selectedCollectionId) {
+      setErrorMessage('Select a collection board or choose Stay separately.');
       return;
     }
+
+    if (destinationMode === 'new' && !newCollectionName.trim()) {
+      setErrorMessage('Enter a name for your new collection.');
+      return;
+    }
+
+    const target: CollectionTarget =
+      destinationMode === 'new'
+        ? {
+            kind: 'new',
+            title: newCollectionName.trim(),
+            category: newCollectionCategory,
+            year: year.trim(),
+            description: newCollectionDescription.trim(),
+          }
+        : destinationMode === 'existing'
+          ? { kind: 'existing', collectionId: selectedCollectionId }
+          : { kind: 'standalone' };
 
     setErrorMessage(null);
     setSubmitting(true);
 
     try {
-      if (mode === 'group') {
-        const selectedIdx = items.findIndex((i) => i.localId === coverId);
-        await onUploadGroup(
-          {
-            groupTitle: groupTitle.trim(),
-            category: defaultCategory,
-            year: year.trim(),
-            description: description.trim(),
-            coverIndex: selectedIdx >= 0 ? selectedIdx : 0,
-            items: items.map((item) => ({
-              file: item.file,
-              caption: item.title.trim() || stripFileExtension(item.file.name),
-            })),
-          },
-          (label, completed, total) => setProgress({ label, completed, total })
-        );
-      } else {
-        await onUploadIndividual(
-          {
-            year: year.trim(),
-            items: items.map((item) => ({
-              file: item.file,
-              title: item.title.trim() || stripFileExtension(item.file.name),
-              category: item.category,
-            })),
-          },
-          (label, completed, total) => setProgress({ label, completed, total })
-        );
-      }
-
+      await onUpload(
+        {
+          target,
+          year: year.trim(),
+          items: items.map((item) => ({
+            file: item.file,
+            title: item.title.trim() || stripFileExtension(item.file.name) || 'Untitled Work',
+            category: item.category,
+            destinationOverride: item.destinationOverride || undefined,
+          })),
+        },
+        (label, completed, total) => setProgress({ label, completed, total })
+      );
       onClose();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Upload failed. Please try again.');
@@ -263,7 +323,7 @@ export function ManualUploadModal({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
           role="dialog"
           aria-modal="true"
           aria-label="Upload creative work"
@@ -273,26 +333,26 @@ export function ManualUploadModal({
           }}
         >
           <motion.div
-            initial={{ opacity: 0, y: 20, scale: 0.97 }}
+            initial={{ opacity: 0, y: 18, scale: 0.97 }}
             animate={{
               opacity: 1,
               y: 0,
               scale: 1,
-              transition: { type: 'spring', stiffness: 300, damping: 30, mass: 0.8 },
+              transition: { type: 'spring', stiffness: 320, damping: 30, mass: 0.8 },
             }}
             exit={{
               opacity: 0,
               y: 12,
               scale: 0.97,
-              transition: { duration: 0.2, ease: [0.22, 1, 0.36, 1] },
+              transition: { duration: 0.18, ease: [0.22, 1, 0.36, 1] },
             }}
             onClick={(e) => e.stopPropagation()}
-            className="flex max-h-[92vh] w-full max-w-[780px] flex-col overflow-hidden rounded-2xl border border-[var(--border-ink)] bg-[var(--bg-page)] shadow-2xl"
+            className="flex max-h-[92vh] w-full max-w-[820px] flex-col overflow-hidden rounded-2xl border border-[var(--border-ink)] bg-[var(--bg-page)] shadow-2xl"
           >
             {/* Header */}
             <div className="flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-5 py-4 sm:px-6">
-              <div className="flex items-center gap-2.5">
-                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--ink-primary)] text-[var(--bg-surface)]">
+              <div className="flex items-center gap-3">
+                <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--ink-primary)] text-[var(--bg-surface)]">
                   <Upload className="h-4 w-4" aria-hidden="true" />
                 </span>
                 <div>
@@ -300,7 +360,7 @@ export function ManualUploadModal({
                     Upload Work
                   </h3>
                   <p className="text-[11px] font-medium text-[var(--ink-secondary)]">
-                    Group images under one event cover, or upload each work separately
+                    Save to a collection board or post separately — every image appears on the site
                   </p>
                 </div>
               </div>
@@ -319,205 +379,266 @@ export function ManualUploadModal({
             {/* Form Body */}
             <form onSubmit={(e) => void handleSubmit(e)} className="flex min-h-0 flex-1 flex-col">
               <div className="flex-1 overflow-y-auto p-5 sm:p-6 flex flex-col gap-5">
-                {/* Mode Toggle */}
-                <div
-                  role="tablist"
-                  aria-label="Upload mode"
-                  className="grid grid-cols-1 sm:grid-cols-2 gap-2.5"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={mode === 'group'}
-                    disabled={submitting}
-                    onClick={() => {
-                      setMode('group');
-                      setErrorMessage(null);
-                    }}
-                    className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${
-                      mode === 'group'
-                        ? 'border-[#DC2626] bg-[#DC2626]/8 text-[var(--ink-primary)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-ink)]'
-                    }`}
-                  >
-                    <Layers
-                      className={`mt-0.5 h-4 w-4 shrink-0 ${
-                        mode === 'group' ? 'text-[#DC2626]' : ''
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <span>
-                      <span className="block text-xs font-extrabold uppercase tracking-wide text-[var(--ink-primary)]">
-                        Group / Event
-                      </span>
-                      <span className="mt-0.5 block text-[11px] leading-snug text-[var(--ink-secondary)]">
-                        Upload images together; only your chosen cover shows on preview
-                      </span>
+                {/* Save to Collection Board Picker (Pinterest-style) */}
+                <div className="flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold uppercase tracking-wider text-[var(--ink-primary)]">
+                      Save to Collection
                     </span>
-                  </button>
+                    <span className="text-[11px] font-medium text-[var(--ink-muted)]">
+                      {destinationSummary}
+                    </span>
+                  </div>
 
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={mode === 'individual'}
-                    disabled={submitting}
-                    onClick={() => {
-                      setMode('individual');
-                      setErrorMessage(null);
-                    }}
-                    className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${
-                      mode === 'individual'
-                        ? 'border-[#DC2626] bg-[#DC2626]/8 text-[var(--ink-primary)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-ink)]'
-                    }`}
-                  >
-                    <ImagePlus
-                      className={`mt-0.5 h-4 w-4 shrink-0 ${
-                        mode === 'individual' ? 'text-[#DC2626]' : ''
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 max-h-[210px] overflow-y-auto pr-0.5">
+                    {/* Option 1: Stay separately */}
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => {
+                        setDestinationMode('standalone');
+                        setSelectedCollectionId('');
+                        setErrorMessage(null);
+                      }}
+                      className={`flex items-center gap-3 rounded-xl border p-2.5 text-left transition-colors ${
+                        destinationMode === 'standalone'
+                          ? 'border-[#DC2626] bg-[#DC2626]/8'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-ink)]'
                       }`}
-                      aria-hidden="true"
-                    />
-                    <span>
-                      <span className="block text-xs font-extrabold uppercase tracking-wide text-[var(--ink-primary)]">
-                        Separate Works
+                    >
+                      <span
+                        className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-dashed ${
+                          destinationMode === 'standalone'
+                            ? 'border-[#DC2626] text-[#DC2626] bg-[var(--bg-surface)]'
+                            : 'border-[var(--border-subtle)] text-[var(--ink-secondary)] bg-[var(--bg-surface-soft)]'
+                        }`}
+                      >
+                        <Square className="h-4 w-4" aria-hidden="true" />
                       </span>
-                      <span className="mt-0.5 block text-[11px] leading-snug text-[var(--ink-secondary)]">
-                        Upload each image as its own standalone work on preview
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-xs font-extrabold text-[var(--ink-primary)] truncate">
+                          Stay separately
+                        </span>
+                        <span className="block text-[10.5px] text-[var(--ink-secondary)] truncate">
+                          No collection
+                        </span>
                       </span>
-                    </span>
-                  </button>
+                    </button>
+
+                    {/* Option 2: Create new collection */}
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => {
+                        setDestinationMode('new');
+                        setSelectedCollectionId('');
+                        setNewCollectionCategory(defaultCategory);
+                        setErrorMessage(null);
+                      }}
+                      className={`flex items-center gap-3 rounded-xl border p-2.5 text-left transition-colors ${
+                        destinationMode === 'new'
+                          ? 'border-[#DC2626] bg-[#DC2626]/8'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-ink)]'
+                      }`}
+                    >
+                      <span
+                        className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${
+                          destinationMode === 'new'
+                            ? 'bg-[#DC2626] text-white'
+                            : 'bg-[var(--ink-primary)] text-[var(--bg-surface)]'
+                        }`}
+                      >
+                        <FolderPlus className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-xs font-extrabold text-[var(--ink-primary)] truncate">
+                          New collection
+                        </span>
+                        <span className="block text-[10.5px] text-[var(--ink-secondary)] truncate">
+                          Create board
+                        </span>
+                      </span>
+                    </button>
+
+                    {/* Existing Collections */}
+                    {collections.map((col) => {
+                      const isSelected =
+                        destinationMode === 'existing' && selectedCollectionId === col.id;
+                      return (
+                        <button
+                          key={col.id}
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => handlePickExistingCollection(col)}
+                          className={`flex items-center gap-3 rounded-xl border p-2.5 text-left transition-colors ${
+                            isSelected
+                              ? 'border-[#DC2626] bg-[#DC2626]/8'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-ink)]'
+                          }`}
+                        >
+                          <span className="relative h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-[var(--bg-grid-media)]">
+                            {col.coverUrl ? (
+                              <img
+                                src={col.coverUrl}
+                                alt={col.title}
+                                referrerPolicy="no-referrer"
+                                className="h-full w-full object-cover"
+                              />
+                            ) : (
+                              <span className="flex h-full w-full items-center justify-center text-[var(--ink-muted)]">
+                                <LayoutGrid className="h-4 w-4" aria-hidden="true" />
+                              </span>
+                            )}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-xs font-extrabold text-[var(--ink-primary)] truncate">
+                              {col.title}
+                            </span>
+                            <span className="block text-[10.5px] text-[var(--ink-secondary)] tabular-nums truncate">
+                              {col.itemCount} {col.itemCount === 1 ? 'image' : 'images'}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* New Collection Fields */}
+                  {destinationMode === 'new' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4">
+                      <div className="sm:col-span-2">
+                        <label
+                          htmlFor="new-collection-name"
+                          className="block text-[11px] font-extrabold uppercase tracking-wider text-[var(--ink-primary)]"
+                        >
+                          Collection Name *
+                        </label>
+                        <input
+                          id="new-collection-name"
+                          type="text"
+                          value={newCollectionName}
+                          onChange={(e) => setNewCollectionName(e.target.value)}
+                          maxLength={160}
+                          disabled={submitting}
+                          placeholder="e.g., College Arts Fest 2025 or Typography Series"
+                          className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-page)] px-3 py-2 text-sm font-semibold text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[#DC2626] focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="new-collection-category"
+                          className="block text-[11px] font-extrabold uppercase tracking-wider text-[var(--ink-primary)]"
+                        >
+                          Category
+                        </label>
+                        <select
+                          id="new-collection-category"
+                          value={newCollectionCategory}
+                          onChange={(e) => {
+                            const nextCat = e.target.value as ProjectCategory;
+                            setNewCollectionCategory(nextCat);
+                            setDefaultCategory(nextCat);
+                          }}
+                          disabled={submitting}
+                          className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-page)] px-3 py-2 text-xs font-bold text-[var(--ink-primary)] focus:border-[#DC2626] focus:outline-none"
+                        >
+                          {PROJECT_CATEGORIES.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="new-collection-year"
+                          className="block text-[11px] font-extrabold uppercase tracking-wider text-[var(--ink-primary)]"
+                        >
+                          Year (Optional)
+                        </label>
+                        <input
+                          id="new-collection-year"
+                          type="text"
+                          value={year}
+                          onChange={(e) => setYear(e.target.value)}
+                          maxLength={24}
+                          disabled={submitting}
+                          placeholder="e.g., 2025"
+                          className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-page)] px-3 py-2 text-sm font-semibold text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[#DC2626] focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label
+                          htmlFor="new-collection-desc"
+                          className="block text-[11px] font-extrabold uppercase tracking-wider text-[var(--ink-primary)]"
+                        >
+                          Notes (Optional)
+                        </label>
+                        <textarea
+                          id="new-collection-desc"
+                          value={newCollectionDescription}
+                          onChange={(e) => setNewCollectionDescription(e.target.value)}
+                          maxLength={4000}
+                          rows={2}
+                          disabled={submitting}
+                          placeholder="Short description for this collection..."
+                          className="mt-1.5 w-full resize-none rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-page)] px-3 py-2 text-xs font-medium text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[#DC2626] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Default category & year when standalone */}
+                  {destinationMode === 'standalone' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label
+                          htmlFor="upload-default-category"
+                          className="block text-[11px] font-extrabold uppercase tracking-wider text-[var(--ink-primary)]"
+                        >
+                          Default Category
+                        </label>
+                        <select
+                          id="upload-default-category"
+                          value={defaultCategory}
+                          onChange={(e) =>
+                            handleDefaultCategoryChange(e.target.value as ProjectCategory)
+                          }
+                          disabled={submitting}
+                          className="mt-1.5 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs font-bold text-[var(--ink-primary)] focus:border-[#DC2626] focus:outline-none"
+                        >
+                          {PROJECT_CATEGORIES.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="upload-default-year"
+                          className="block text-[11px] font-extrabold uppercase tracking-wider text-[var(--ink-primary)]"
+                        >
+                          Year (Optional)
+                        </label>
+                        <input
+                          id="upload-default-year"
+                          type="text"
+                          value={year}
+                          onChange={(e) => setYear(e.target.value)}
+                          maxLength={24}
+                          disabled={submitting}
+                          placeholder="e.g., 2025"
+                          className="mt-1.5 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-sm font-semibold text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[#DC2626] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
-
-                {/* Metadata Inputs */}
-                {mode === 'group' ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    <div className="sm:col-span-2">
-                      <label
-                        htmlFor="manual-group-title"
-                        className="block text-[11px] font-extrabold uppercase tracking-wider text-[var(--ink-primary)]"
-                      >
-                        Group / Event Name *
-                      </label>
-                      <input
-                        id="manual-group-title"
-                        type="text"
-                        value={groupTitle}
-                        onChange={(e) => setGroupTitle(e.target.value)}
-                        maxLength={160}
-                        disabled={submitting}
-                        placeholder="e.g., College Arts Fest 2025"
-                        className="mt-1.5 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-sm font-semibold text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[#DC2626] focus:outline-none"
-                      />
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="manual-group-category"
-                        className="block text-[11px] font-extrabold uppercase tracking-wider text-[var(--ink-primary)]"
-                      >
-                        Category
-                      </label>
-                      <select
-                        id="manual-group-category"
-                        value={defaultCategory}
-                        onChange={(e) =>
-                          handleDefaultCategoryChange(e.target.value as ProjectCategory)
-                        }
-                        disabled={submitting}
-                        className="mt-1.5 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs font-bold text-[var(--ink-primary)] focus:border-[#DC2626] focus:outline-none"
-                      >
-                        {PROJECT_CATEGORIES.map((cat) => (
-                          <option key={cat} value={cat}>
-                            {cat}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="manual-upload-year"
-                        className="block text-[11px] font-extrabold uppercase tracking-wider text-[var(--ink-primary)]"
-                      >
-                        Year (Optional)
-                      </label>
-                      <input
-                        id="manual-upload-year"
-                        type="text"
-                        value={year}
-                        onChange={(e) => setYear(e.target.value)}
-                        maxLength={24}
-                        disabled={submitting}
-                        placeholder="e.g., 2025"
-                        className="mt-1.5 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-sm font-semibold text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[#DC2626] focus:outline-none"
-                      />
-                    </div>
-
-                    <div className="sm:col-span-2">
-                      <label
-                        htmlFor="manual-group-desc"
-                        className="block text-[11px] font-extrabold uppercase tracking-wider text-[var(--ink-primary)]"
-                      >
-                        Event Notes (Optional)
-                      </label>
-                      <textarea
-                        id="manual-group-desc"
-                        value={description}
-                        onChange={(e) => setDescription(e.target.value)}
-                        maxLength={4000}
-                        rows={2}
-                        disabled={submitting}
-                        placeholder="Short description of the event or series..."
-                        className="mt-1.5 w-full resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-medium text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[#DC2626] focus:outline-none"
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    <div>
-                      <label
-                        htmlFor="manual-individual-category"
-                        className="block text-[11px] font-extrabold uppercase tracking-wider text-[var(--ink-primary)]"
-                      >
-                        Default Category
-                      </label>
-                      <select
-                        id="manual-individual-category"
-                        value={defaultCategory}
-                        onChange={(e) =>
-                          handleDefaultCategoryChange(e.target.value as ProjectCategory)
-                        }
-                        disabled={submitting}
-                        className="mt-1.5 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs font-bold text-[var(--ink-primary)] focus:border-[#DC2626] focus:outline-none"
-                      >
-                        {PROJECT_CATEGORIES.map((cat) => (
-                          <option key={cat} value={cat}>
-                            {cat}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="manual-individual-year"
-                        className="block text-[11px] font-extrabold uppercase tracking-wider text-[var(--ink-primary)]"
-                      >
-                        Year (Optional)
-                      </label>
-                      <input
-                        id="manual-individual-year"
-                        type="text"
-                        value={year}
-                        onChange={(e) => setYear(e.target.value)}
-                        maxLength={24}
-                        disabled={submitting}
-                        placeholder="e.g., 2025"
-                        className="mt-1.5 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-sm font-semibold text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[#DC2626] focus:outline-none"
-                      />
-                    </div>
-                  </div>
-                )}
 
                 {/* Hidden File Input */}
                 <input
@@ -562,122 +683,123 @@ export function ManualUploadModal({
                   className={`flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-5 py-6 text-center transition-colors cursor-pointer ${
                     isDragOver
                       ? 'border-[#DC2626] bg-[#DC2626]/8'
-                      : 'border-[var(--border-ink)]/45 bg-[var(--bg-surface)] hover:border-[#DC2626]'
+                      : 'border-[var(--border-ink)]/40 bg-[var(--bg-surface)] hover:border-[#DC2626]'
                   } ${submitting ? 'pointer-events-none opacity-60' : ''}`}
                 >
-                  <ImagePlus className="h-6 w-6 text-[var(--ink-primary)]" aria-hidden="true" />
+                  {items.length > 0 ? (
+                    <Plus className="h-5 w-5 text-[var(--ink-primary)]" aria-hidden="true" />
+                  ) : (
+                    <ImagePlus className="h-6 w-6 text-[var(--ink-primary)]" aria-hidden="true" />
+                  )}
                   <p className="text-xs sm:text-sm font-extrabold text-[var(--ink-primary)]">
                     {items.length > 0
                       ? 'Click or drop more images to add them'
                       : 'Click or drop images here to upload'}
                   </p>
                   <p className="text-[11px] text-[var(--ink-muted)]">
-                    {mode === 'group'
-                      ? 'Select multiple event images, then star the one to show on preview'
-                      : 'Select one or more images — each becomes its own separate work'}
+                    Every uploaded image will be visible individually on the portfolio
                   </p>
                 </div>
 
-                {/* Queued Images Grid */}
+                {/* Selected Images Grid */}
                 {items.length > 0 && (
                   <div className="flex flex-col gap-3">
                     <div className="flex items-center justify-between text-xs font-extrabold uppercase tracking-wider text-[var(--ink-primary)]">
-                      <span>
-                        Selected Images ({items.length})
+                      <span>Selected Images ({items.length})</span>
+                      <span className="text-[11px] font-medium normal-case text-[var(--ink-secondary)]">
+                        {items.length > 1 && collections.length > 0
+                          ? 'Optional: override collection per image below'
+                          : 'Rename any title before uploading'}
                       </span>
-                      {mode === 'group' && (
-                        <span className="text-[11px] font-semibold normal-case text-[var(--ink-secondary)]">
-                          Tap the star to pick the preview cover
-                        </span>
-                      )}
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                      {items.map((item, idx) => {
-                        const isCover =
-                          mode === 'group' &&
-                          (coverId === item.localId || (!coverId && idx === 0));
+                      {items.map((item) => (
+                        <div
+                          key={item.localId}
+                          className="flex flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                        >
+                          <div className="relative aspect-[4/5] w-full bg-[var(--bg-grid-media)]">
+                            <img
+                              src={item.previewUrl}
+                              alt={item.title || item.file.name}
+                              className="h-full w-full object-cover"
+                            />
+                            <button
+                              type="button"
+                              disabled={submitting}
+                              onClick={() => handleRemoveItem(item.localId)}
+                              aria-label={`Remove ${item.title || item.file.name}`}
+                              className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-md bg-black/72 text-white transition-colors hover:bg-[#DC2626]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
 
-                        return (
-                          <div
-                            key={item.localId}
-                            className={`flex flex-col overflow-hidden rounded-xl border bg-[var(--bg-surface)] ${
-                              isCover ? 'border-[#DC2626]' : 'border-[var(--border-subtle)]'
-                            }`}
-                          >
-                            <div className="relative aspect-[4/5] w-full bg-[var(--bg-grid-media)]">
-                              <img
-                                src={item.previewUrl}
-                                alt={item.title || item.file.name}
-                                className="h-full w-full object-cover"
-                              />
+                          <div className="flex flex-col gap-2 p-2.5">
+                            <input
+                              type="text"
+                              value={item.title}
+                              disabled={submitting}
+                              maxLength={160}
+                              onChange={(e) => handleTitleChange(item.localId, e.target.value)}
+                              placeholder="Work title"
+                              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface-soft)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[#DC2626] focus:outline-none"
+                            />
 
-                              {mode === 'group' && (
-                                <button
-                                  type="button"
-                                  disabled={submitting}
-                                  onClick={() => setCoverId(item.localId)}
-                                  className={`absolute left-2 top-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-extrabold uppercase tracking-wider transition-colors ${
-                                    isCover
-                                      ? 'bg-[#DC2626] text-white'
-                                      : 'bg-black/72 text-white hover:bg-[#DC2626]'
-                                  }`}
-                                >
-                                  <Star
-                                    className={`h-3 w-3 ${isCover ? 'fill-current' : ''}`}
-                                    aria-hidden="true"
-                                  />
-                                  <span>{isCover ? 'Cover' : 'Set Cover'}</span>
-                                </button>
-                              )}
-
-                              <button
-                                type="button"
+                            {(destinationMode === 'standalone' ||
+                              item.destinationOverride === 'standalone') && (
+                              <select
+                                value={item.category}
                                 disabled={submitting}
-                                onClick={() => handleRemoveItem(item.localId)}
-                                aria-label={`Remove ${item.title || item.file.name}`}
-                                className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-md bg-black/72 text-white transition-colors hover:bg-[#DC2626]"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                              </button>
-                            </div>
-
-                            <div className="flex flex-col gap-2 p-2.5">
-                              <input
-                                type="text"
-                                value={item.title}
-                                disabled={submitting}
-                                maxLength={160}
-                                onChange={(e) => handleTitleChange(item.localId, e.target.value)}
-                                placeholder={
-                                  mode === 'group' ? 'Poster name' : 'Work title'
+                                onChange={(e) =>
+                                  handleItemCategoryChange(
+                                    item.localId,
+                                    e.target.value as ProjectCategory
+                                  )
                                 }
-                                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface-soft)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[#DC2626] focus:outline-none"
-                              />
+                                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface-soft)] px-2 py-1 text-[10.5px] font-bold text-[var(--ink-secondary)] focus:border-[#DC2626] focus:outline-none"
+                              >
+                                {PROJECT_CATEGORIES.map((cat) => (
+                                  <option key={cat} value={cat}>
+                                    {cat}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
 
-                              {mode === 'individual' && (
-                                <select
-                                  value={item.category}
-                                  disabled={submitting}
-                                  onChange={(e) =>
-                                    handleItemCategoryChange(
-                                      item.localId,
-                                      e.target.value as ProjectCategory
-                                    )
-                                  }
-                                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface-soft)] px-2 py-1 text-[10.5px] font-bold text-[var(--ink-secondary)] focus:border-[#DC2626] focus:outline-none"
-                                >
-                                  {PROJECT_CATEGORIES.map((cat) => (
-                                    <option key={cat} value={cat}>
-                                      {cat}
+                            {items.length > 1 && collections.length > 0 && (
+                              <select
+                                value={item.destinationOverride}
+                                disabled={submitting}
+                                aria-label={`Collection for ${item.title || item.file.name}`}
+                                onChange={(e) =>
+                                  handleItemDestinationChange(item.localId, e.target.value)
+                                }
+                                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface-soft)] px-2 py-1 text-[10.5px] font-semibold text-[var(--ink-secondary)] focus:border-[#DC2626] focus:outline-none"
+                              >
+                                <option value="">→ {destinationSummary}</option>
+                                {destinationMode !== 'standalone' && (
+                                  <option value="standalone">Stay separately</option>
+                                )}
+                                {collections
+                                  .filter(
+                                    (c) =>
+                                      !(
+                                        destinationMode === 'existing' &&
+                                        selectedCollectionId === c.id
+                                      )
+                                  )
+                                  .map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                      {c.title}
                                     </option>
                                   ))}
-                                </select>
-                              )}
-                            </div>
+                              </select>
+                            )}
                           </div>
-                        );
-                      })}
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}
@@ -714,9 +836,7 @@ export function ManualUploadModal({
                 <p className="text-[11px] font-medium text-[var(--ink-muted)]">
                   {items.length === 0
                     ? 'No images selected yet'
-                    : mode === 'group'
-                      ? `1 event card on preview (${items.length} ${items.length === 1 ? 'image' : 'images'} inside)`
-                      : `${items.length} separate ${items.length === 1 ? 'work' : 'works'} on preview`}
+                    : `All ${items.length} ${items.length === 1 ? 'image' : 'images'} shown on site · ${destinationSummary}`}
                 </p>
 
                 <div className="flex items-center gap-2">
@@ -740,11 +860,7 @@ export function ManualUploadModal({
                       <>
                         <Check className="h-3.5 w-3.5 stroke-[2.5]" aria-hidden="true" />
                         <span>
-                          {mode === 'group'
-                            ? 'Publish Event'
-                            : items.length > 1
-                              ? `Publish ${items.length} Works`
-                              : 'Publish Work'}
+                          {items.length > 1 ? `Upload ${items.length} Works` : 'Upload Work'}
                         </span>
                       </>
                     )}

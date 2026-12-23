@@ -29,12 +29,16 @@ import {
   predecodeImageUrl,
 } from '../services/projectPreviewCache';
 import { stripFileExtension } from '../utils/fileName';
+import { CollectionOption, isCollectionProject } from '../utils/collections';
 
 interface ProjectDetailModalProps {
   project: ProjectItem | null;
   initialVisualIndex?: number;
   isOwner: boolean;
   canStepProjects?: boolean;
+  collections?: CollectionOption[];
+  onMoveToCollection?: (project: ProjectItem, targetCollectionId: string) => Promise<void>;
+  onCreateCollectionFromWork?: (project: ProjectItem) => void;
   onClose: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -95,6 +99,9 @@ export function ProjectDetailModal({
   initialVisualIndex = 0,
   isOwner,
   canStepProjects = true,
+  collections = [],
+  onMoveToCollection,
+  onCreateCollectionFromWork,
   onClose,
   onPrev,
   onNext,
@@ -122,6 +129,7 @@ export function ProjectDetailModal({
   const [inlineRenameOpen, setInlineRenameOpen] = useState(false);
   const [inlineRenameValue, setInlineRenameValue] = useState('');
   const [savingInlineRename, setSavingInlineRename] = useState(false);
+  const [movingCollection, setMovingCollection] = useState(false);
 
   const projectId = project?.id || null;
 
@@ -627,7 +635,7 @@ export function ProjectDetailModal({
                     <div className="flex flex-col gap-4">
                       <div>
                         <label className="block text-xs font-bold uppercase tracking-wider text-[var(--ink-secondary)]">
-                          Folder / Main Heading
+                          Collection / Work Title
                         </label>
                         <input
                           type="text"
@@ -680,6 +688,60 @@ export function ProjectDetailModal({
                           className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-sm leading-relaxed text-[var(--ink-primary)] focus:border-[var(--border-ink)] focus:outline-none"
                         />
                       </div>
+
+                      {(onMoveToCollection || onCreateCollectionFromWork) &&
+                        project.imageUrl &&
+                        !isCollectionProject(project, allVisuals.length) && (
+                          <div>
+                            <label
+                              htmlFor="detail-move-collection"
+                              className="block text-xs font-bold uppercase tracking-wider text-[var(--ink-secondary)]"
+                            >
+                              Save to Collection
+                            </label>
+                            <select
+                              id="detail-move-collection"
+                              defaultValue=""
+                              disabled={movingCollection}
+                              onChange={async (e) => {
+                                const targetId = e.target.value;
+                                if (!targetId) return;
+                                if (targetId === '__new__') {
+                                  e.target.value = '';
+                                  onCreateCollectionFromWork?.(project);
+                                  return;
+                                }
+                                if (!onMoveToCollection) return;
+                                setMovingCollection(true);
+                                try {
+                                  await onMoveToCollection(project, targetId);
+                                } catch (err) {
+                                  setUploadError(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Could not move work to collection.'
+                                  );
+                                } finally {
+                                  setMovingCollection(false);
+                                }
+                              }}
+                              className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-sm font-semibold text-[var(--ink-primary)] focus:border-[var(--border-ink)] focus:outline-none disabled:opacity-60"
+                            >
+                              <option value="">Stay separately (Standalone)</option>
+                              {onCreateCollectionFromWork && (
+                                <option value="__new__">+ Create new collection with this work</option>
+                              )}
+                              {onMoveToCollection &&
+                                collections
+                                  .filter((c) => c.id !== project.id)
+                                  .map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                      Move to {c.title}
+                                    </option>
+                                  ))}
+                            </select>
+                          </div>
+                        )}
                     </div>
 
                     <div
@@ -773,8 +835,8 @@ export function ProjectDetailModal({
                                         });
                                         setActiveVisualIndex(0);
                                       }}
-                                      title="Use as folder cover in Selected Work"
-                                      aria-label={`Set ${entry.label} as cover`}
+                                      title="Feature first in collection"
+                                      aria-label={`Set ${entry.label} as featured`}
                                       className="absolute left-1 top-1 inline-flex items-center gap-0.5 rounded bg-black/68 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[#DC2626]"
                                     >
                                       <Star className="h-2.5 w-2.5" aria-hidden="true" />

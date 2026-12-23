@@ -549,9 +549,9 @@ export async function syncFolderProjectToFirestore(params: {
   );
 
   const mutableProjectFields = {
-    slotNumber: (project.slotNumber || '01').trim().slice(0, 12),
+    slotNumber: (project.slotNumber || '01').trim().slice(0, 12) || '01',
     orderIndex: Math.max(0, Math.min(10000, Math.floor(orderIndex))),
-    title: (project.title || `Project ${project.slotNumber || '01'}`).trim().slice(0, 160),
+    title: (project.title || `Project ${project.slotNumber || '01'}`).trim().slice(0, 160) || 'Untitled Work',
     category: safeCategory,
     description: (project.description || '').slice(0, 4000),
     imageUrl: (project.imageUrl || '').slice(0, 850000),
@@ -575,6 +575,9 @@ export async function syncFolderProjectToFirestore(params: {
     };
   });
 
+  const parentRef = doc(db, 'projects', safeId);
+  let createdParent = false;
+
   try {
     const existingIds: string[] = [];
     if (existsInFirestore && !skipExistingGalleryRead) {
@@ -583,32 +586,32 @@ export async function syncFolderProjectToFirestore(params: {
     }
 
     const nextIds = new Set(savedItems.map((item) => item.id));
-    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+    const galleryOps: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
 
-    const parentRef = doc(db, 'projects', safeId);
-    if (existsInFirestore) {
-      ops.push((batch) => batch.update(parentRef, mutableProjectFields));
+    // Firestore rules check exists()/get() against pre-batch state, so commit
+    // new parent documents BEFORE writing any subcollection gallery documents.
+    if (!existsInFirestore) {
+      await setDoc(parentRef, {
+        id: safeId,
+        ...mutableProjectFields,
+        ownerId: safeOwnerUid,
+        createdAt: serverTimestamp(),
+      });
+      createdParent = true;
     } else {
-      ops.push((batch) =>
-        batch.set(parentRef, {
-          id: safeId,
-          ...mutableProjectFields,
-          ownerId: safeOwnerUid,
-          createdAt: serverTimestamp(),
-        })
-      );
+      galleryOps.push((batch) => batch.update(parentRef, mutableProjectFields));
     }
 
-    // Delete removed/stale gallery docs inside the same atomic batch(es)
+    // Delete removed/stale gallery docs inside the batch(es)
     existingIds.forEach((oldId) => {
       if (!nextIds.has(oldId)) {
-        ops.push((batch) => batch.delete(doc(db, 'projects', safeId, 'gallery', oldId)));
+        galleryOps.push((batch) => batch.delete(doc(db, 'projects', safeId, 'gallery', oldId)));
       }
     });
 
     // Write incoming gallery docs with deterministic IDs
     savedItems.forEach((item) => {
-      ops.push((batch) =>
+      galleryOps.push((batch) =>
         batch.set(doc(db, 'projects', safeId, 'gallery', item.id), {
           id: item.id,
           projectId: safeId,
@@ -624,9 +627,9 @@ export async function syncFolderProjectToFirestore(params: {
     });
 
     // Firestore batch limit is 500 ops; chunk safely at 400
-    for (let i = 0; i < ops.length; i += 400) {
+    for (let i = 0; i < galleryOps.length; i += 400) {
       const batch = writeBatch(db);
-      for (const apply of ops.slice(i, i + 400)) {
+      for (const apply of galleryOps.slice(i, i + 400)) {
         apply(batch);
       }
       await batch.commit();
@@ -636,7 +639,14 @@ export async function syncFolderProjectToFirestore(params: {
     savedItems.slice(0, 2).forEach((item) => predecodeImageUrl(item.imageUrl));
     return savedItems;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, galleryPath);
+    if (createdParent) {
+      try {
+        await deleteDoc(parentRef);
+      } catch {
+        // Best-effort cleanup of orphan parent doc
+      }
+    }
+    handleFirestoreError(error, createdParent ? OperationType.WRITE : OperationType.CREATE, createdParent ? galleryPath : `projects/${safeId}`);
     throw error;
   }
 }
@@ -716,7 +726,9 @@ export async function optimizeImageForFirestore(
     /\.(webp|jpe?g|gif)$/i.test(lowerName);
 
   // Fast path: skip canvas work for tiny SVGs or already-compact WebP/JPEG/GIF files
-  const maxRawFastBytes = isSvg ? maxDataUrlLength : Math.min(220 * 1024, Math.floor(maxDataUrlLength * 0.72));
+  const maxRawFastBytes = isSvg
+    ? Math.floor(maxDataUrlLength * 0.72)
+    : Math.min(220 * 1024, Math.floor(maxDataUrlLength * 0.72));
   if ((isSvg || isAlreadyCompactFormat) && file.size > 0 && file.size <= maxRawFastBytes) {
     const rawDataUrl = await readFileAsDataUrl(file);
     if (rawDataUrl.length <= maxDataUrlLength) {

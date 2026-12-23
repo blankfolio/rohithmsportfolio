@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import { flushSync } from 'react-dom';
 import { MotionConfig, AnimatePresence, motion } from 'motion/react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
-import { X, ShieldCheck, LogOut, Upload, Settings2, Trash2 } from 'lucide-react';
+import { X, ShieldCheck, LogOut, Upload, Settings2, Trash2, FolderPlus } from 'lucide-react';
 import { Navbar } from './components/Navbar';
 import { HeroSection } from './components/HeroSection';
 import { EditorialRibbon } from './components/EditorialRibbon';
@@ -19,9 +19,13 @@ import { AllProjectsModal } from './components/AllProjectsModal';
 import { HireMeModal } from './components/HireMeModal';
 import {
   ManualUploadModal,
-  GroupUploadPayload,
-  IndividualUploadPayload,
+  ManualUploadPayload,
 } from './components/ManualUploadModal';
+import {
+  CollectionEditorModal,
+  CollectionImageEntry,
+  SaveCollectionPayload,
+} from './components/CollectionEditorModal';
 import { MagneticDotGrid } from './components/MagneticDotGrid';
 import { InitialLoader } from './components/InitialLoader';
 import { auth, googleProvider, OWNER_EMAIL } from './lib/firebase';
@@ -34,6 +38,7 @@ import {
   deleteHireInquiry,
   deleteProjectGalleryImage,
   deleteProjectRecord,
+  fetchProjectGalleryItems,
   HireInquiryRecord,
   loadLocalUserRating,
   loadLocalUserRatingEmail,
@@ -68,6 +73,11 @@ import {
   loadStoredProjects,
 } from './data/portfolioData';
 import { dedupeProjects } from './utils/dedupeProjects';
+import {
+  CollectionOption,
+  getProjectDisplayHeading,
+  isCollectionProject,
+} from './utils/collections';
 
 const THEME_STORAGE_KEY = 'rohith_folio_theme_v1';
 const AVAILABILITY_STORAGE_KEY = 'rohith_folio_availability_v1';
@@ -118,6 +128,18 @@ export default function App() {
   const [hireMeOpen, setHireMeOpen] = useState(false);
   const [ratingModalOpen, setRatingModalOpen] = useState(false);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [uploadInitialCollectionId, setUploadInitialCollectionId] = useState<string | null>(null);
+  const [collectionEditor, setCollectionEditor] = useState<{
+    isOpen: boolean;
+    mode: 'create' | 'edit';
+    collectionId: string | null;
+    preselectedStandaloneIds: string[];
+  }>({
+    isOpen: false,
+    mode: 'create',
+    collectionId: null,
+    preselectedStandaloneIds: [],
+  });
   const [contactModalOpen, setContactModalOpen] = useState(false);
   const [editContactSignal, setEditContactSignal] = useState(0);
   const [ownerModalOpen, setOwnerModalOpen] = useState(false);
@@ -438,6 +460,24 @@ export default function App() {
     return dedupeProjects(raw);
   }, [projects, activeFilter]);
 
+  const collectionOptions = useMemo<CollectionOption[]>(() => {
+    return dedupeProjects(projects)
+      .filter((p) => isCollectionProject(p))
+      .map((p) => ({
+        id: p.id,
+        title: getProjectDisplayHeading(p),
+        category: p.category,
+        coverUrl: p.imageUrl || '',
+        itemCount: Math.max(p.galleryCount || 0, p.imageUrl ? 1 : 0),
+        year: p.year || '',
+      }));
+  }, [projects]);
+
+  const openUploadModal = useCallback((initialCollectionId: string | null = null) => {
+    setUploadInitialCollectionId(initialCollectionId);
+    setUploadModalOpen(true);
+  }, []);
+
   const selectedProject =
     selectedProjectId ? projects.find((p) => p.id === selectedProjectId) || null : null;
 
@@ -489,149 +529,513 @@ export default function App() {
     []
   );
 
-  const handleUploadGroup = useCallback(
+  const extractReadableUploadError = useCallback((err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err || '');
+    try {
+      const parsed = JSON.parse(raw) as { error?: unknown };
+      if (typeof parsed?.error === 'string' && parsed.error.trim()) {
+        return parsed.error.trim();
+      }
+    } catch {
+      // Not JSON, use raw error message
+    }
+    return raw.trim() || 'Upload failed. Please try again.';
+  }, []);
+
+  const handleUploadWorks = useCallback(
     async (
-      payload: GroupUploadPayload,
+      payload: ManualUploadPayload,
       onProgress: (label: string, completed: number, total: number) => void
     ) => {
       if (!isOwner || !user) {
         throw new Error('Sign in as portfolio owner to upload work.');
       }
 
-      const totalSteps = payload.items.length + 1;
-      let done = 0;
-      onProgress(`Optimizing ${payload.items.length} event images...`, 0, totalSteps);
+      const totalFiles = payload.items.length;
+      const totalSteps = totalFiles + 1;
+      let encodedDone = 0;
+      let lastError: unknown = null;
 
-      const encoded = await runBoundedPool(payload.items, 4, async (entry, idx) => {
+      onProgress(`Optimizing ${totalFiles} ${totalFiles === 1 ? 'image' : 'images'}...`, 0, totalSteps);
+
+      const encoded = await runBoundedPool(payload.items, 4, async (entry) => {
         try {
           const imageUrl = await optimizeImageForFirestore(entry.file, 420000, 1400);
-          done += 1;
-          onProgress(`Optimized ${done} of ${payload.items.length}...`, done, totalSteps);
-          return { imageUrl, caption: entry.caption, originalIndex: idx };
+          encodedDone += 1;
+          onProgress(`Optimized ${encodedDone} of ${totalFiles}...`, encodedDone, totalSteps);
+          return {
+            imageUrl,
+            title: entry.title.trim() || 'Untitled Work',
+            category: entry.category,
+            destinationOverride: entry.destinationOverride,
+          };
         } catch (err) {
-          done += 1;
+          encodedDone += 1;
+          lastError = err;
           console.warn(`Skipped unreadable image "${entry.file.name}":`, err);
           return null;
         }
       });
 
-      const validImages = encoded.filter(
-        (item): item is { imageUrl: string; caption: string; originalIndex: number } => item !== null
+      const validItems = encoded.filter(
+        (item): item is {
+          imageUrl: string;
+          title: string;
+          category: ProjectCategory;
+          destinationOverride: 'standalone' | string | undefined;
+        } => item !== null
       );
-      if (validImages.length === 0) {
-        throw new Error('None of the selected images could be processed.');
+
+      if (validItems.length === 0) {
+        throw new Error(
+          lastError
+            ? `None of the selected images could be processed: ${extractReadableUploadError(lastError)}`
+            : 'None of the selected images could be processed.'
+        );
       }
 
-      // Order chosen cover first so it stays the preview cover everywhere
-      const chosenCover =
-        validImages.find((img) => img.originalIndex === payload.coverIndex) || validImages[0];
-      const orderedGallery = [
-        chosenCover,
-        ...validImages.filter((img) => img.originalIndex !== chosenCover.originalIndex),
-      ].map(({ imageUrl, caption }) => ({ imageUrl, caption }));
+      // Partition images by effective destination (Pinterest board logic)
+      const standaloneItems: typeof validItems = [];
+      const newCollectionItems: typeof validItems = [];
+      const existingBuckets = new Map<string, typeof validItems>();
 
-      const nextOrderIndex =
+      for (const item of validItems) {
+        const override = item.destinationOverride;
+        if (override === 'standalone') {
+          standaloneItems.push(item);
+        } else if (override) {
+          const bucket = existingBuckets.get(override) || [];
+          bucket.push(item);
+          existingBuckets.set(override, bucket);
+        } else if (payload.target.kind === 'standalone') {
+          standaloneItems.push(item);
+        } else if (payload.target.kind === 'new') {
+          newCollectionItems.push(item);
+        } else {
+          const bucket = existingBuckets.get(payload.target.collectionId) || [];
+          bucket.push(item);
+          existingBuckets.set(payload.target.collectionId, bucket);
+        }
+      }
+
+      let savedCount = 0;
+      const baseOrderIndex =
         projectsRef.current.reduce((max, p) => Math.max(max, p.orderIndex ?? 0), -1) + 1;
-      const slug = payload.groupTitle
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '_')
-        .replace(/^_+|_+$/g, '')
-        .slice(0, 48);
-      const projectId = `evt_${slug || 'event'}_${Date.now().toString(36)}`;
-      const slotNumber = String(projectsRef.current.length + 1).padStart(2, '0');
+      const baseSlotCount = projectsRef.current.length;
 
-      onProgress(`Publishing "${payload.groupTitle}"...`, done, totalSteps);
+      // 1. Save new collection (if any images targeted it)
+      if (payload.target.kind === 'new' && newCollectionItems.length > 0) {
+        onProgress(`Creating collection "${payload.target.title}"...`, encodedDone, totalSteps);
+        const slug = payload.target.title
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '_')
+          .replace(/^_+|_+$/g, '')
+          .slice(0, 48);
+        const colId = `col_${slug || 'collection'}_${Date.now().toString(36)}`;
+        const slotNumber = String(baseSlotCount + 1).padStart(2, '0');
 
-      await syncFolderProjectToFirestore({
-        project: {
-          id: projectId,
-          slotNumber,
-          title: payload.groupTitle,
-          category: payload.category,
-          description: payload.description,
-          imageUrl: chosenCover.imageUrl,
-          additionalImages: [],
-          galleryCount: orderedGallery.length,
-          year: payload.year,
-        },
-        galleryImages: orderedGallery,
-        orderIndex: nextOrderIndex,
-        ownerUid: user.uid,
-        existsInFirestore: false,
-        skipExistingGalleryRead: true,
-      });
+        try {
+          await syncFolderProjectToFirestore({
+            project: {
+              id: colId,
+              slotNumber,
+              title: payload.target.title.trim() || 'Untitled Collection',
+              category: payload.target.category,
+              description: payload.target.description,
+              imageUrl: newCollectionItems[0].imageUrl,
+              additionalImages: [],
+              galleryCount: newCollectionItems.length,
+              year: payload.target.year || payload.year,
+            },
+            galleryImages: newCollectionItems.map((img) => ({
+              imageUrl: img.imageUrl,
+              caption: img.title,
+            })),
+            orderIndex: baseOrderIndex,
+            ownerUid: user.uid,
+            existsInFirestore: false,
+            skipExistingGalleryRead: true,
+          });
+          savedCount += newCollectionItems.length;
+        } catch (err) {
+          lastError = err;
+          console.error('Failed to create collection:', err);
+        }
+      }
+
+      // 2. Append images into existing collections
+      for (const [collectionId, bucket] of existingBuckets.entries()) {
+        const targetProj = projectsRef.current.find((p) => p.id === collectionId);
+        if (!targetProj) {
+          standaloneItems.push(...bucket);
+          continue;
+        }
+        onProgress(`Adding to "${getProjectDisplayHeading(targetProj)}"...`, encodedDone, totalSteps);
+        try {
+          const currentCount = Math.max(targetProj.galleryCount || 0, targetProj.imageUrl ? 1 : 0);
+          if (!targetProj.imageUrl) {
+            const idx = projectsRef.current.findIndex((p) => p.id === collectionId);
+            await saveProjectRecord(
+              { ...targetProj, imageUrl: bucket[0].imageUrl },
+              idx >= 0 ? (targetProj.orderIndex ?? idx) : 0,
+              user.uid,
+              firestoreProjectIdsRef.current.has(collectionId)
+            );
+          }
+          await addProjectGalleryImages(
+            collectionId,
+            bucket.map((img) => img.imageUrl),
+            currentCount,
+            user.uid,
+            currentCount,
+            bucket.map((img) => img.title)
+          );
+          setProjects((prev) =>
+            prev.map((p) =>
+              p.id === collectionId
+                ? {
+                    ...p,
+                    imageUrl: p.imageUrl || bucket[0].imageUrl,
+                    galleryCount: currentCount + bucket.length,
+                  }
+                : p
+            )
+          );
+          savedCount += bucket.length;
+        } catch (err) {
+          lastError = err;
+          console.error(`Failed adding to collection ${collectionId}:`, err);
+        }
+      }
+
+      // 3. Save standalone works
+      if (standaloneItems.length > 0) {
+        onProgress(
+          `Publishing ${standaloneItems.length} standalone ${standaloneItems.length === 1 ? 'work' : 'works'}...`,
+          encodedDone,
+          totalSteps
+        );
+        const offsetStart = payload.target.kind === 'new' && newCollectionItems.length > 0 ? 1 : 0;
+        await runBoundedPool(standaloneItems, 3, async (entry, idx) => {
+          try {
+            const slug = entry.title
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '_')
+              .replace(/^_+|_+$/g, '')
+              .slice(0, 40);
+            const workId = `work_${slug || 'item'}_${Date.now().toString(36)}_${idx}`;
+            const slotNumber = String(baseSlotCount + offsetStart + idx + 1).padStart(2, '0');
+
+            await syncFolderProjectToFirestore({
+              project: {
+                id: workId,
+                slotNumber,
+                title: entry.title,
+                category: entry.category,
+                description: '',
+                imageUrl: entry.imageUrl,
+                additionalImages: [],
+                galleryCount: 1,
+                year: payload.year,
+              },
+              galleryImages: [{ imageUrl: entry.imageUrl, caption: entry.title }],
+              orderIndex: baseOrderIndex + offsetStart + idx,
+              ownerUid: user.uid,
+              existsInFirestore: false,
+              skipExistingGalleryRead: true,
+            });
+            savedCount += 1;
+          } catch (err) {
+            lastError = err;
+            console.warn(`Failed uploading "${entry.title}":`, err);
+          }
+        });
+      }
+
+      if (savedCount === 0) {
+        throw new Error(
+          lastError
+            ? `Upload failed: ${extractReadableUploadError(lastError)}`
+            : 'None of the selected images could be uploaded.'
+        );
+      }
 
       await removeEmptyPlaceholders();
       setGalleryRefreshToken((n) => n + 1);
       onProgress('Done', totalSteps, totalSteps);
     },
-    [isOwner, user, runBoundedPool, removeEmptyPlaceholders]
+    [isOwner, user, runBoundedPool, removeEmptyPlaceholders, extractReadableUploadError]
   );
 
-  const handleUploadIndividual = useCallback(
-    async (
-      payload: IndividualUploadPayload,
-      onProgress: (label: string, completed: number, total: number) => void
-    ) => {
-      if (!isOwner || !user) {
-        throw new Error('Sign in as portfolio owner to upload work.');
+  const handleMoveProjectToCollection = useCallback(
+    async (sourceProject: ProjectItem, targetCollectionId: string) => {
+      if (!isOwner || !user || !sourceProject.imageUrl) return;
+      const targetProj = projectsRef.current.find((p) => p.id === targetCollectionId);
+      if (!targetProj || targetProj.id === sourceProject.id) return;
+
+      const currentCount = Math.max(targetProj.galleryCount || 0, targetProj.imageUrl ? 1 : 0);
+      await addProjectGalleryImages(
+        targetCollectionId,
+        [sourceProject.imageUrl],
+        currentCount,
+        user.uid,
+        currentCount,
+        [sourceProject.title.trim() || 'Untitled Work']
+      );
+
+      setProjects((prev) =>
+        prev
+          .filter((p) => p.id !== sourceProject.id)
+          .map((p) =>
+            p.id === targetCollectionId
+              ? { ...p, galleryCount: currentCount + 1 }
+              : p
+          )
+      );
+
+      if (firestoreProjectIdsRef.current.has(sourceProject.id)) {
+        await deleteProjectRecord(sourceProject.id);
       }
 
-      const total = payload.items.length;
-      let completed = 0;
-      const baseOrderIndex =
-        projectsRef.current.reduce((max, p) => Math.max(max, p.orderIndex ?? 0), -1) + 1;
-      const baseSlotCount = projectsRef.current.length;
+      setSelectedProjectId(targetCollectionId);
+      setSelectedInitialVisualIndex(currentCount);
+      setGalleryRefreshToken((n) => n + 1);
+    },
+    [isOwner, user]
+  );
 
-      onProgress(`Uploading ${total} separate ${total === 1 ? 'work' : 'works'}...`, 0, total);
+  const openCreateCollectionModal = useCallback((preselectedStandaloneIds: string[] = []) => {
+    setCollectionEditor({
+      isOpen: true,
+      mode: 'create',
+      collectionId: null,
+      preselectedStandaloneIds,
+    });
+  }, []);
 
-      let uploadedCount = 0;
-      await runBoundedPool(payload.items, 3, async (entry, idx) => {
-        try {
-          const imageUrl = await optimizeImageForFirestore(entry.file, 420000, 1400);
-          const slug = entry.title
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '_')
-            .replace(/^_+|_+$/g, '')
-            .slice(0, 40);
-          const projectId = `work_${slug || 'item'}_${Date.now().toString(36)}_${idx}`;
-          const slotNumber = String(baseSlotCount + idx + 1).padStart(2, '0');
+  const openEditCollectionModal = useCallback((collection: ProjectItem) => {
+    setCollectionEditor({
+      isOpen: true,
+      mode: 'edit',
+      collectionId: collection.id,
+      preselectedStandaloneIds: [],
+    });
+  }, []);
 
+  const detachImageFromSourceProject = useCallback(
+    async (sourceProjectId: string, imageUrl: string, mediaId?: string) => {
+      const sourceProj = projectsRef.current.find((p) => p.id === sourceProjectId);
+      if (!sourceProj) return;
+
+      const currentItems = await fetchProjectGalleryItems(sourceProjectId, true).catch(() => []);
+      let targetMediaId = mediaId;
+      if (!targetMediaId) {
+        const matched = currentItems.find((m) => m.imageUrl === imageUrl);
+        targetMediaId = matched?.id;
+      }
+
+      const remaining = currentItems.filter((m) =>
+        targetMediaId ? m.id !== targetMediaId : m.imageUrl !== imageUrl
+      );
+
+      if (targetMediaId) {
+        await deleteProjectGalleryImage(sourceProjectId, targetMediaId, remaining.length);
+      }
+
+      const nextCoverUrl =
+        sourceProj.imageUrl === imageUrl ? remaining[0]?.imageUrl || '' : sourceProj.imageUrl;
+      const updatedSource: ProjectItem = {
+        ...sourceProj,
+        imageUrl: nextCoverUrl,
+        additionalImages: (sourceProj.additionalImages || []).filter((u) => u !== imageUrl),
+        galleryCount: remaining.length,
+      };
+
+      const idx = projectsRef.current.findIndex((p) => p.id === sourceProjectId);
+      if (user && firestoreProjectIdsRef.current.has(sourceProjectId)) {
+        await saveProjectRecord(
+          updatedSource,
+          idx >= 0 ? (sourceProj.orderIndex ?? idx) : 0,
+          user.uid,
+          true
+        );
+      }
+      setProjects((prev) => prev.map((p) => (p.id === sourceProjectId ? updatedSource : p)));
+    },
+    [user]
+  );
+
+  const handleSaveCollection = useCallback(
+    async (payload: SaveCollectionPayload) => {
+      if (!isOwner || !user) {
+        throw new Error('Sign in as portfolio owner to manage collections.');
+      }
+
+      const standaloneDocs = payload.addStandaloneProjectIds
+        .map((id) => projectsRef.current.find((p) => p.id === id))
+        .filter((p): p is ProjectItem => Boolean(p && p.imageUrl));
+
+      const incomingImages: Array<{ imageUrl: string; caption: string }> = [
+        ...standaloneDocs.map((p) => ({
+          imageUrl: p.imageUrl,
+          caption: p.title.trim() || 'Untitled Work',
+        })),
+        ...payload.addExternalImages.map((ext) => ({
+          imageUrl: ext.imageUrl,
+          caption: ext.caption.trim() || 'Untitled Work',
+        })),
+      ];
+
+      if (payload.mode === 'create') {
+        const slug = payload.title
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '_')
+          .replace(/^_+|_+$/g, '')
+          .slice(0, 48);
+        const colId = `col_${slug || 'collection'}_${Date.now().toString(36)}`;
+        const nextOrderIndex =
+          projectsRef.current.reduce((max, p) => Math.max(max, p.orderIndex ?? 0), -1) + 1;
+        const slotNumber = String(projectsRef.current.length + 1).padStart(2, '0');
+
+        const newCollection: ProjectItem = {
+          id: colId,
+          slotNumber,
+          title: payload.title.trim() || 'Untitled Collection',
+          category: payload.category,
+          description: payload.description,
+          imageUrl: incomingImages[0]?.imageUrl || '',
+          additionalImages: [],
+          galleryCount: incomingImages.length,
+          year: payload.year,
+          orderIndex: nextOrderIndex,
+          createdAtMs: Date.now(),
+        };
+
+        if (incomingImages.length > 0) {
           await syncFolderProjectToFirestore({
-            project: {
-              id: projectId,
-              slotNumber,
-              title: entry.title,
-              category: entry.category,
-              description: '',
-              imageUrl,
-              additionalImages: [],
-              galleryCount: 1,
-              year: payload.year,
-            },
-            galleryImages: [{ imageUrl, caption: entry.title }],
-            orderIndex: baseOrderIndex + idx,
+            project: newCollection,
+            galleryImages: incomingImages,
+            orderIndex: nextOrderIndex,
             ownerUid: user.uid,
             existsInFirestore: false,
             skipExistingGalleryRead: true,
           });
-          uploadedCount += 1;
-        } catch (err) {
-          console.warn(`Skipped image "${entry.file.name}":`, err);
-        } finally {
-          completed += 1;
-          onProgress(`Uploaded ${completed} of ${total}...`, completed, total);
+        } else {
+          await saveProjectRecord(newCollection, nextOrderIndex, user.uid, false);
         }
-      });
 
-      if (uploadedCount === 0) {
-        throw new Error('None of the selected images could be uploaded.');
+        setProjects((prev) => [...prev, newCollection]);
+      } else if (payload.collectionId) {
+        const existing = projectsRef.current.find((p) => p.id === payload.collectionId);
+        if (!existing) {
+          throw new Error('Collection not found.');
+        }
+
+        const currentCount = Math.max(existing.galleryCount || 0, existing.imageUrl ? 1 : 0);
+        const nextCoverUrl = existing.imageUrl || incomingImages[0]?.imageUrl || '';
+        const updatedCol: ProjectItem = {
+          ...existing,
+          title: payload.title.trim() || 'Untitled Collection',
+          category: payload.category,
+          description: payload.description,
+          year: payload.year,
+          imageUrl: nextCoverUrl,
+          galleryCount: currentCount + incomingImages.length,
+        };
+
+        const idx = projectsRef.current.findIndex((p) => p.id === existing.id);
+        await saveProjectRecord(
+          updatedCol,
+          idx >= 0 ? (existing.orderIndex ?? idx) : 0,
+          user.uid,
+          firestoreProjectIdsRef.current.has(existing.id)
+        );
+
+        if (incomingImages.length > 0) {
+          await addProjectGalleryImages(
+            existing.id,
+            incomingImages.map((i) => i.imageUrl),
+            currentCount,
+            user.uid,
+            currentCount,
+            incomingImages.map((i) => i.caption)
+          );
+        }
+
+        setProjects((prev) => prev.map((p) => (p.id === existing.id ? updatedCol : p)));
       }
 
-      await removeEmptyPlaceholders();
+      // Clean up moved standalone docs
+      for (const oldDoc of standaloneDocs) {
+        if (firestoreProjectIdsRef.current.has(oldDoc.id)) {
+          await deleteProjectRecord(oldDoc.id);
+        }
+      }
+      if (standaloneDocs.length > 0) {
+        const removedSet = new Set(standaloneDocs.map((d) => d.id));
+        setProjects((prev) => prev.filter((p) => !removedSet.has(p.id)));
+      }
+
+      // Detach moved external gallery images from their previous collections
+      for (const ext of payload.addExternalImages) {
+        await detachImageFromSourceProject(ext.sourceProjectId, ext.imageUrl, ext.mediaId);
+      }
+
       setGalleryRefreshToken((n) => n + 1);
     },
-    [isOwner, user, runBoundedPool, removeEmptyPlaceholders]
+    [isOwner, user, detachImageFromSourceProject]
+  );
+
+  const handleRemoveImageFromCollection = useCallback(
+    async (
+      collection: ProjectItem,
+      entry: CollectionImageEntry,
+      action: 'standalone' | 'delete'
+    ) => {
+      if (!isOwner || !user) return;
+
+      if (action === 'standalone') {
+        const safeTitle = entry.caption.trim() || 'Untitled Work';
+        const slug = safeTitle
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '_')
+          .replace(/^_+|_+$/g, '')
+          .slice(0, 40);
+        const workId = `work_${slug || 'item'}_${Date.now().toString(36)}`;
+        const nextOrderIndex =
+          projectsRef.current.reduce((max, p) => Math.max(max, p.orderIndex ?? 0), -1) + 1;
+        const slotNumber = String(projectsRef.current.length + 1).padStart(2, '0');
+
+        const standaloneProject: ProjectItem = {
+          id: workId,
+          slotNumber,
+          title: safeTitle,
+          category: collection.category,
+          description: '',
+          imageUrl: entry.imageUrl,
+          additionalImages: [],
+          galleryCount: 1,
+          year: collection.year || '',
+          orderIndex: nextOrderIndex,
+          createdAtMs: Date.now(),
+        };
+
+        await syncFolderProjectToFirestore({
+          project: standaloneProject,
+          galleryImages: [{ imageUrl: entry.imageUrl, caption: safeTitle }],
+          orderIndex: nextOrderIndex,
+          ownerUid: user.uid,
+          existsInFirestore: false,
+          skipExistingGalleryRead: true,
+        });
+
+        setProjects((prev) => [...prev, standaloneProject]);
+      }
+
+      await detachImageFromSourceProject(collection.id, entry.imageUrl, entry.mediaId);
+      setGalleryRefreshToken((n) => n + 1);
+    },
+    [isOwner, user, detachImageFromSourceProject]
   );
 
   const handleUpdateAvailability = useCallback(
@@ -887,7 +1291,7 @@ export default function App() {
                 setSelectedProjectId(id);
               }}
               onOpenViewAll={() => setViewAllOpen(true)}
-              onOpenUploadWork={() => setUploadModalOpen(true)}
+              onOpenUploadWork={() => openUploadModal(null)}
             />
             <AboutSection />
             <RatingSection
@@ -922,6 +1326,12 @@ export default function App() {
           initialVisualIndex={selectedInitialVisualIndex}
           isOwner={isOwner}
           canStepProjects={visibleCarouselProjects.length > 1}
+          collections={collectionOptions}
+          onMoveToCollection={handleMoveProjectToCollection}
+          onCreateCollectionFromWork={(proj) => {
+            setSelectedProjectId(null);
+            openCreateCollectionModal([proj.id]);
+          }}
           onClose={() => setSelectedProjectId(null)}
           onPrev={() => handleStepProject(-1)}
           onNext={() => handleStepProject(1)}
@@ -947,14 +1357,44 @@ export default function App() {
           }}
           onAddProject={handleAddProject}
           onResetProjects={handleResetProjects}
-          onOpenUploadWork={() => setUploadModalOpen(true)}
+          onOpenUploadWork={(colId) => openUploadModal(colId ?? null)}
+          onOpenCreateCollection={() => openCreateCollectionModal([])}
+          onOpenEditCollection={(col) => openEditCollectionModal(col)}
         />
 
         <ManualUploadModal
           isOpen={uploadModalOpen}
-          onClose={() => setUploadModalOpen(false)}
-          onUploadGroup={handleUploadGroup}
-          onUploadIndividual={handleUploadIndividual}
+          collections={collectionOptions}
+          initialCollectionId={uploadInitialCollectionId}
+          onClose={() => {
+            setUploadModalOpen(false);
+            setUploadInitialCollectionId(null);
+          }}
+          onUpload={handleUploadWorks}
+        />
+
+        <CollectionEditorModal
+          isOpen={collectionEditor.isOpen}
+          mode={collectionEditor.mode}
+          collection={
+            collectionEditor.collectionId
+              ? projects.find((p) => p.id === collectionEditor.collectionId) || null
+              : null
+          }
+          projects={projects}
+          preselectedStandaloneIds={collectionEditor.preselectedStandaloneIds}
+          onClose={() =>
+            setCollectionEditor({
+              isOpen: false,
+              mode: 'create',
+              collectionId: null,
+              preselectedStandaloneIds: [],
+            })
+          }
+          onSave={handleSaveCollection}
+          onRemoveImage={handleRemoveImageFromCollection}
+          onDeleteCollection={handleDeleteProject}
+          onOpenUploadIntoCollection={(colId) => openUploadModal(colId)}
         />
 
         <HireMeModal
@@ -1050,12 +1490,24 @@ export default function App() {
                         type="button"
                         onClick={() => {
                           closeOwnerModal();
-                          setUploadModalOpen(true);
+                          openUploadModal(null);
                         }}
                         className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--ink-primary)] px-4 py-2.5 text-xs font-extrabold uppercase tracking-wider text-[var(--bg-surface)] transition-colors hover:bg-[#DC2626] hover:text-white"
                       >
                         <Upload className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Upload Work</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          closeOwnerModal();
+                          openCreateCollectionModal([]);
+                        }}
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-full border border-[var(--border-ink)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs font-extrabold uppercase tracking-wider text-[var(--ink-primary)] transition-colors hover:border-[#DC2626] hover:bg-[#DC2626] hover:text-white"
+                      >
+                        <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>New Collection</span>
                       </button>
 
                       <button
