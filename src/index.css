@@ -1,0 +1,265 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-display: "Anton", "Barlow Condensed", "Plus Jakarta Sans", sans-serif;
+}
+
+:root {
+  --bg-page: #F1F1F1;
+  --bg-surface: #FFFFFF;
+  --bg-surface-soft: #F7F7F7;
+  --bg-card: #CBCBCB;
+  --bg-card-image: #EBEBEB;
+  --bg-pill: #CECECE;
+  --bg-modal-media: #E4E4E4;
+  --bg-grid-media: #D8D8D8;
+  --ink-primary: #050505;
+  --ink-secondary: #333333;
+  --ink-muted: #555555;
+  --border-ink: #111111;
+  --border-subtle: rgba(17, 17, 17, 0.2);
+  --border-hairline: rgba(17, 17, 17, 0.14);
+}
+
+html.dark {
+  color-scheme: dark;
+  --bg-page: #0B0B0D;
+  --bg-surface: #151518;
+  --bg-surface-soft: #1E1E22;
+  --bg-card: #1C1C20;
+  --bg-card-image: #161619;
+  --bg-pill: #25252B;
+  --bg-modal-media: #1A1A1E;
+  --bg-grid-media: #1F1F24;
+  --ink-primary: #F5F5F5;
+  --ink-secondary: #B8B8C0;
+  --ink-muted: #9898A2;
+  --border-ink: #E5E5E5;
+  --border-subtle: rgba(245, 245, 245, 0.2);
+  --border-hairline: rgba(245, 245, 245, 0.12);
+}
+
+@layer base {
+  html,
+  body,
+  * {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  html::-webkit-scrollbar,
+  body::-webkit-scrollbar,
+  *::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  html {
+    background-color: var(--bg-page);
+    color: var(--ink-primary);
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    overflow-x: clip;
+  }
+
+  body {
+    background-color: var(--bg-page);
+    color: var(--ink-primary);
+    overflow-x: clip;
+    margin: 0;
+  }
+
+  button:not(:disabled),
+  a[href] {
+    cursor: pointer;
+  }
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* GPU-composited View Transition crossfade for fluid Dark <-> Light theme switching */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 540ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Lightweight fallback crossfade when View Transitions API is unavailable */
+html.theme-transitioning body,
+html.theme-transitioning header,
+html.theme-transitioning footer,
+html.theme-transitioning article,
+html.theme-transitioning button,
+html.theme-transitioning a,
+html.theme-transitioning h1,
+html.theme-transitioning h2,
+html.theme-transitioning h3,
+html.theme-transitioning p,
+html.theme-transitioning span {
+  transition-property: background-color, color, border-color, fill, stroke !important;
+  transition-duration: 460ms !important;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+/* Subtle hero edge illumination matching reference */
+.hero-vignette {
+  background:
+    radial-gradient(circle at 12% 30%, rgba(255, 255, 255, 0.85) 0%, rgba(241, 241, 241, 0) 42%),
+    radial-gradient(circle at 88% 28%, rgba(255, 255, 255, 0.85) 0%, rgba(241, 241, 241, 0) 42%),
+    radial-gradient(circle at 50% 55%, rgba(255, 255, 255, 0.65) 0%, rgba(241, 241, 241, 0) 60%);
+}
+
+html.dark .hero-vignette {
+  background:
+    radial-gradient(circle at 12% 30%, rgba(255, 255, 255, 0.06) 0%, rgba(11, 11, 13, 0) 45%),
+    radial-gradient(circle at 88% 28%, rgba(255, 255, 255, 0.06) 0%, rgba(11, 11, 13, 0) 45%),
+    radial-gradient(circle at 50% 55%, rgba(255, 255, 255, 0.04) 0%, rgba(11, 11, 13, 0) 60%);
+}
+
+/* Soft vertical fade on bottom of giant ROHITH wordmark */
+.hero-wordmark-mask {
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 48%, rgba(0, 0, 0, 0.12) 92%, rgba(0, 0, 0, 0) 100%);
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 48%, rgba(0, 0, 0, 0.12) 92%, rgba(0, 0, 0, 0) 100%);
+}
+
+/* Subtle architectural drafting lines harmonized with the magnetic halftone dot grid */
+.graph-paper-overlay {
+  background-image:
+    linear-gradient(to right, rgba(5, 5, 5, 0.042) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(5, 5, 5, 0.042) 1px, transparent 1px);
+  background-size:
+    144px 144px,
+    144px 144px;
+  background-position: -1px -1px;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  contain: strict;
+}
+
+html.dark .graph-paper-overlay {
+  background-image:
+    linear-gradient(to right, rgba(245, 245, 245, 0.036) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(245, 245, 245, 0.036) 1px, transparent 1px);
+}
+
+@keyframes editorial-marquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.animate-editorial-marquee {
+  animation: editorial-marquee 34s linear infinite;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+@keyframes ambient-float-1 {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(2px, -3.5px, 0) rotate(0.5deg);
+  }
+}
+
+@keyframes ambient-float-2 {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(-2.5px, 3px, 0) rotate(-0.5deg);
+  }
+}
+
+@keyframes ambient-float-3 {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(0, -3px, 0) rotate(0.3deg);
+  }
+}
+
+@keyframes ambient-spin-slow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ambient-spin-reverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+.ambient-float-1 {
+  animation: ambient-float-1 10.5s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+.ambient-float-2 {
+  animation: ambient-float-2 11.5s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+.ambient-float-3 {
+  animation: ambient-float-3 9.5s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+.ambient-spin-slow {
+  animation: ambient-spin-slow 32s linear infinite;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+.ambient-spin-reverse {
+  animation: ambient-spin-reverse 38s linear infinite;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .animate-editorial-marquee {
+    animation: none !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

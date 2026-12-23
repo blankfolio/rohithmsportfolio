@@ -1,0 +1,417 @@
+{
+  "entities": {
+    "SiteAvailability": {
+      "title": "SiteAvailability",
+      "description": "Live work availability status controlled exclusively by the portfolio owner.",
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["available", "busy", "leave"],
+          "description": "Current owner availability status shown on the header indicator."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last availability change."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the authenticated owner who updated the availability."
+        }
+      },
+      "required": ["status", "updatedAt", "updatedBy"]
+    },
+    "SiteContact": {
+      "title": "SiteContact",
+      "description": "Public contact email and social links managed exclusively by the portfolio owner.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Public business email address for design inquiries."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Public phone number for direct calls and quick contact."
+        },
+        "pinterestUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Public Pinterest profile URL."
+        },
+        "threadsUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Public Threads profile URL."
+        },
+        "whatsappUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Public WhatsApp contact URL."
+        },
+        "instagramUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Public Instagram profile URL."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last contact update."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the authenticated owner who updated contact details."
+        }
+      },
+      "required": [
+        "email",
+        "pinterestUrl",
+        "threadsUrl",
+        "whatsappUrl",
+        "instagramUrl",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "Portfolio project slot with artwork, metadata, and category managed exclusively by the owner.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Document identifier for the project."
+        },
+        "slotNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 12,
+          "description": "Display slot number such as 01 or 02."
+        },
+        "orderIndex": {
+          "type": "number",
+          "description": "Zero-based ordering index for carousel and grid display."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Project title."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "GRAPHIC DESIGNS",
+            "POSTERS DESIGNS",
+            "LOGO DESIGNS",
+            "BRAND IDENTITY DESIGNS"
+          ],
+          "description": "Design discipline category."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Project story, concept, or case-study notes."
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 850000,
+          "description": "Primary artwork image URL or optimized data URL."
+        },
+        "additionalImages": {
+          "type": "array",
+          "description": "Legacy supporting detail visuals."
+        },
+        "galleryCount": {
+          "type": "number",
+          "description": "Count of event or program gallery images stored in the gallery subcollection."
+        },
+        "year": {
+          "type": "string",
+          "maxLength": 24,
+          "description": "Optional project year."
+        },
+        "isPublished": {
+          "type": "boolean",
+          "description": "Visibility flag for public portfolio visitors."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the portfolio owner who created the project."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "slotNumber",
+        "orderIndex",
+        "title",
+        "category",
+        "description",
+        "imageUrl",
+        "additionalImages",
+        "year",
+        "isPublished",
+        "ownerId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Read-only admin registry marker keyed by UID.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        }
+      },
+      "required": ["email"]
+    },
+    "ProjectMedia": {
+      "title": "ProjectMedia",
+      "description": "Individual 4:5 poster or event image belonging to a specific project/event.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "imageUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 850000
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "orderIndex": {
+          "type": "number"
+        },
+        "isPublished": {
+          "type": "boolean"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "imageUrl",
+        "caption",
+        "orderIndex",
+        "isPublished",
+        "ownerId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PortfolioRating": {
+      "title": "PortfolioRating",
+      "description": "Public anonymous visitor rating (1-5 stars) persisted per browser voter ID.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique voter rating identifier."
+        },
+        "rating": {
+          "type": "number",
+          "description": "Star rating from 1 to 5."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the rating was first submitted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the rating was last updated."
+        }
+      },
+      "required": ["id", "rating", "createdAt", "updatedAt"]
+    },
+    "HireInquiry": {
+      "title": "HireInquiry",
+      "description": "Client hire brief submitted through the Hire Me questionnaire.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique inquiry identifier."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Prospective client full name."
+        },
+        "hiringAs": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Role or entity type hiring the designer."
+        },
+        "workBrief": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "description": "Detailed brief of the design work requested."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$",
+          "description": "Prospective client email address."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of inquiry submission."
+        }
+      },
+      "required": ["id", "name", "hiringAs", "workBrief", "email", "createdAt"]
+    },
+    "RatingVoter": {
+      "title": "RatingVoter",
+      "description": "Private voter email and rating audit record isolated from public ratings (PII).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic hashed voter ID matching portfolioRatings document ID."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$",
+          "description": "Voter email address collected before rating."
+        },
+        "rating": {
+          "type": "number",
+          "description": "Star/nib rating from 1 to 5."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of initial rating."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last rating update."
+        }
+      },
+      "required": ["id", "email", "rating", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/siteAvailability/{settingId}": {
+      "schema": {
+        "$ref": "#/entities/SiteAvailability"
+      },
+      "description": "Live availability status document (`current`) readable by all visitors and writable only by the owner."
+    },
+    "/siteContact/{settingId}": {
+      "schema": {
+        "$ref": "#/entities/SiteContact"
+      },
+      "description": "Public contact details document (`current`) readable by all visitors and writable only by the owner."
+    },
+    "/projects/{projectId}": {
+      "schema": {
+        "$ref": "#/entities/Project"
+      },
+      "description": "Portfolio works collection readable by all visitors (published items) and writable only by the owner."
+    },
+    "/projects/{projectId}/gallery/{mediaId}": {
+      "schema": {
+        "$ref": "#/entities/ProjectMedia"
+      },
+      "description": "Multiple posters and photos related to a specific event or program."
+    },
+    "/admins/{adminId}": {
+      "schema": {
+        "$ref": "#/entities/AdminUser"
+      },
+      "description": "Admin UID markers for privileged owner verification."
+    },
+    "/portfolioRatings/{ratingId}": {
+      "schema": {
+        "$ref": "#/entities/PortfolioRating"
+      },
+      "description": "Public 1-5 visitor ratings used to compute overall portfolio score and total voter count."
+    },
+    "/hireInquiries/{inquiryId}": {
+      "schema": {
+        "$ref": "#/entities/HireInquiry"
+      },
+      "description": "Client Hire Me submissions readable only by the portfolio owner."
+    },
+    "/ratingVoters/{ratingId}": {
+      "schema": {
+        "$ref": "#/entities/RatingVoter"
+      },
+      "description": "Private PII collection mapping rater email IDs to ratings, readable only by the owner."
+    }
+  }
+}
