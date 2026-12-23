@@ -28,16 +28,9 @@ export function AboutSection() {
     target: sectionRef,
     offset: ['start end', 'end start'],
   });
-  const smoothScroll = useSpring(scrollYProgress, {
-    stiffness: 105,
-    damping: 28,
-    mass: 0.55,
-    restDelta: 0.0005,
-  });
-
-  const leftColY = useTransform(smoothScroll, [0, 1], [26, -24]);
-  const pillY = useTransform(smoothScroll, [0, 1], [34, -22]);
-  const portraitLayerY = useTransform(smoothScroll, [0, 1], [16, -32]);
+  const leftColY = useTransform(scrollYProgress, [0, 1], [22, -20]);
+  const pillY = useTransform(scrollYProgress, [0, 1], [28, -18]);
+  const portraitLayerY = useTransform(scrollYProgress, [0, 1], [14, -26]);
 
   const rawX = useMotionValue(0);
   const rawRotate = useMotionValue(0);

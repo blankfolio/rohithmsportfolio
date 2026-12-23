@@ -22,6 +22,7 @@ import {
   getAllMemoryCachedGalleries,
   loadAllCachedGalleryItems,
 } from '../services/projectPreviewCache';
+import { dedupeProjects } from '../utils/dedupeProjects';
 
 interface AllProjectsModalProps {
   isOpen: boolean;
@@ -115,13 +116,14 @@ export function AllProjectsModal({
     };
   }, [isOpen, projects, isOwner, galleryRefreshToken]);
 
-  const filtered = useMemo(
-    () => (filter === 'ALL' ? projects : projects.filter((p) => p.category === filter)),
-    [projects, filter]
-  );
+  const filtered = useMemo(() => {
+    const raw = filter === 'ALL' ? projects : projects.filter((p) => p.category === filter);
+    return dedupeProjects(raw);
+  }, [projects, filter]);
 
   const flattenedPosters = useMemo<FlattenedPosterItem[]>(() => {
     const out: FlattenedPosterItem[] = [];
+    const seenGlobal = new Set<string>();
 
     for (const proj of filtered) {
       const folderHeading = proj.title?.trim() || `Project ${proj.slotNumber}`;
@@ -133,12 +135,11 @@ export function AllProjectsModal({
         }
       }
 
-      const seen = new Set<string>();
       const visuals: Array<{ src: string; caption: string }> = [];
 
       const pushVisual = (src: string, caption = '') => {
-        if (!src || seen.has(src)) return;
-        seen.add(src);
+        if (!src || seenGlobal.has(src)) return;
+        seenGlobal.add(src);
         visuals.push({ src, caption: caption.trim() });
       };
 
@@ -153,14 +154,16 @@ export function AllProjectsModal({
       }
 
       if (visuals.length === 0) {
-        out.push({
-          key: `${proj.id}-empty`,
-          project: proj,
-          visualIndex: 0,
-          src: '',
-          folderHeading,
-          posterSubHeading: '',
-        });
+        if (!proj.imageUrl) {
+          out.push({
+            key: `${proj.id}-empty`,
+            project: proj,
+            visualIndex: 0,
+            src: '',
+            folderHeading,
+            posterSubHeading: '',
+          });
+        }
         continue;
       }
 
@@ -359,7 +362,7 @@ export function AllProjectsModal({
                       key={entry.key}
                       type="button"
                       onClick={() => onSelectProject(entry.project.id, entry.visualIndex)}
-                      className="group flex flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-left transition-all duration-200 hover:-translate-y-1 hover:border-[#DC2626] hover:shadow-md"
+                      className="group flex flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-left transition-[transform,border-color] duration-200 hover:-translate-y-0.5 hover:border-[#DC2626]"
                     >
                       <div className="relative flex aspect-[4/5] w-full items-center justify-center bg-[var(--bg-grid-media)] p-3">
                         {entry.src ? (
@@ -370,6 +373,8 @@ export function AllProjectsModal({
                                 ? `${entry.folderHeading} — ${entry.posterSubHeading}`
                                 : entry.folderHeading
                             }
+                            loading="lazy"
+                            decoding="async"
                             referrerPolicy="no-referrer"
                             className="h-full w-full object-contain transition-transform duration-200 group-hover:scale-[1.03]"
                           />
@@ -457,13 +462,15 @@ export function AllProjectsModal({
                         key={item.id}
                         type="button"
                         onClick={() => onSelectProject(item.id, 0)}
-                        className="group flex flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-left transition-all duration-200 hover:-translate-y-1 hover:border-[#DC2626] hover:shadow-md"
+                        className="group flex flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-left transition-[transform,border-color] duration-200 hover:-translate-y-0.5 hover:border-[#DC2626]"
                       >
                         <div className="relative flex aspect-[4/5] w-full items-center justify-center bg-[var(--bg-grid-media)] p-3">
                           {item.imageUrl ? (
                             <img
                               src={item.imageUrl}
                               alt={folderHeading}
+                              loading="lazy"
+                              decoding="async"
                               referrerPolicy="no-referrer"
                               className="h-full w-full object-contain transition-transform duration-200 group-hover:scale-[1.03]"
                             />

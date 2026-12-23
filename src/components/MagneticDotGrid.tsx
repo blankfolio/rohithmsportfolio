@@ -18,16 +18,17 @@ interface ShockwaveRing {
   maxRadius: number;
 }
 
-const MAGNET_RADIUS = 152;
-const MAX_PUSH_PX = 22;
+const MAGNET_RADIUS = 148;
+const MAGNET_RADIUS_SQ = MAGNET_RADIUS * MAGNET_RADIUS;
+const MAX_PUSH_PX = 21;
 const BASE_DOT_RADIUS = 1.4;
-const ACTIVE_RADIUS_BOOST = 2.9;
+const ACTIVE_RADIUS_BOOST = 2.8;
 const LINK_DISTANCE = 68;
-const MAX_LINK_DOTS = 32;
-const PAUSE_FADE_DELAY_MS = 280;
-const SHOCKWAVE_DURATION_MS = 740;
-const SHOCKWAVE_MAX_RADIUS = 300;
-const SHOCKWAVE_BAND_WIDTH = 52;
+const MAX_LINK_DOTS = 24;
+const PAUSE_FADE_DELAY_MS = 260;
+const SHOCKWAVE_DURATION_MS = 700;
+const SHOCKWAVE_MAX_RADIUS = 290;
+const SHOCKWAVE_BAND_WIDTH = 50;
 const ACCENT_R = 220;
 const ACCENT_G = 38;
 const ACCENT_B = 38;
@@ -65,12 +66,12 @@ export function MagneticDotGrid() {
     const buildGrid = () => {
       vw = Math.max(1, window.innerWidth);
       vh = Math.max(1, window.innerHeight);
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
 
       canvas.width = Math.round(vw * dpr);
       canvas.height = Math.round(vh * dpr);
 
-      const spacing = vw < 640 ? 32 : 36;
+      const spacing = vw < 640 ? 34 : 40;
       const cols = Math.floor(vw / spacing) + 1;
       const rows = Math.floor(vh / spacing) + 1;
       const offsetX = (vw - (cols - 1) * spacing) * 0.5;
@@ -161,7 +162,7 @@ export function MagneticDotGrid() {
           const dx = dot.bx - pointerX;
           const dy = dot.by - pointerY;
           const distSq = dx * dx + dy * dy;
-          if (distSq < MAGNET_RADIUS * MAGNET_RADIUS) {
+          if (distSq < MAGNET_RADIUS_SQ) {
             const dist = Math.sqrt(distSq) || 0.001;
             const norm = 1 - dist / MAGNET_RADIUS;
             const eased = norm * norm * (3 - 2 * norm);
@@ -173,22 +174,27 @@ export function MagneticDotGrid() {
         }
 
         // Expanding click shockwave rings
-        for (let s = 0; s < shockwaves.length; s++) {
-          const sw = shockwaves[s];
-          const p = (now - sw.startTime) / sw.duration;
-          if (p <= 0 || p >= 1) continue;
-          const easedP = 1 - Math.pow(1 - p, 2.4);
-          const ringRadius = easedP * sw.maxRadius;
+        if (shockwaves.length > 0) {
+          for (let s = 0; s < shockwaves.length; s++) {
+            const sw = shockwaves[s];
+            const p = (now - sw.startTime) / sw.duration;
+            if (p <= 0 || p >= 1) continue;
+            const invP = 1 - p;
+            const easedP = 1 - invP * invP * invP;
+            const ringRadius = easedP * sw.maxRadius;
+            const outerR = ringRadius + SHOCKWAVE_BAND_WIDTH;
+            const innerR = Math.max(0, ringRadius - SHOCKWAVE_BAND_WIDTH);
 
-          const dx = dot.bx - sw.x;
-          const dy = dot.by - sw.y;
-          const dist = Math.hypot(dx, dy) || 0.001;
-          const band = Math.abs(dist - ringRadius);
-          if (band < SHOCKWAVE_BAND_WIDTH) {
-            const bandFactor = Math.pow(1 - band / SHOCKWAVE_BAND_WIDTH, 1.85);
-            const waveFade = 1 - Math.pow(p, 1.3);
-            const wavePower = bandFactor * waveFade;
-            const push = wavePower * 24;
+            const dx = dot.bx - sw.x;
+            const dy = dot.by - sw.y;
+            const distSq = dx * dx + dy * dy;
+            if (distSq > outerR * outerR || distSq < innerR * innerR) continue;
+            const dist = Math.sqrt(distSq) || 0.001;
+            const band = Math.abs(dist - ringRadius);
+            const bf = 1 - band / SHOCKWAVE_BAND_WIDTH;
+            const bandFactor = bf * bf;
+            const wavePower = bandFactor * invP;
+            const push = wavePower * 22;
             targetOx += (dx / dist) * push;
             targetOy += (dy / dist) * push;
             targetEnergy = Math.max(targetEnergy, Math.min(1, wavePower * 1.15));
@@ -203,7 +209,7 @@ export function MagneticDotGrid() {
         dot.ox += dot.vx * dt;
         dot.oy += dot.vy * dt;
 
-        const energyLambda = targetEnergy > dot.energy ? 16 : 6.2;
+        const energyLambda = targetEnergy > dot.energy ? 16 : 6.5;
         dot.energy += (targetEnergy - dot.energy) * (1 - Math.exp(-energyLambda * dt));
 
         if (
@@ -229,7 +235,7 @@ export function MagneticDotGrid() {
           const dpx = px - pointerX;
           const dpy = py - pointerY;
           const dSq = dpx * dpx + dpy * dpy;
-          if (dSq < MAGNET_RADIUS * MAGNET_RADIUS * 1.15) {
+          if (dSq < MAGNET_RADIUS_SQ * 1.15) {
             activeForLines.push({ x: px, y: py, energy: dot.energy, distSq: dSq });
           }
         }
@@ -300,15 +306,15 @@ export function MagneticDotGrid() {
       for (let i = 0; i < dots.length; i++) {
         const dot = dots[i];
         if (dot.energy <= 0.01) continue;
-        const e = Math.min(1, dot.energy);
-        const colorMix = Math.pow(e, 0.78);
+        const e = dot.energy > 1 ? 1 : dot.energy;
+        const colorMix = e * (1.25 - 0.25 * e);
         const r = Math.round(baseR + (ACCENT_R - baseR) * colorMix);
         const g = Math.round(baseG + (ACCENT_G - baseG) * colorMix);
         const b = Math.round(baseB + (ACCENT_B - baseB) * colorMix);
         const alpha = baseAlpha + (0.88 - baseAlpha) * colorMix;
-        const radius = BASE_DOT_RADIUS + ACTIVE_RADIUS_BOOST * Math.pow(e, 0.9);
+        const radius = BASE_DOT_RADIUS + ACTIVE_RADIUS_BOOST * e;
 
-        ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`;
+        ctx.fillStyle = `rgba(${r},${g},${b},${alpha.toFixed(2)})`;
         ctx.beginPath();
         ctx.arc(dot.bx + dot.ox, dot.by + dot.oy, radius, 0, Math.PI * 2);
         ctx.fill();
@@ -431,7 +437,7 @@ export function MagneticDotGrid() {
     <canvas
       ref={canvasRef}
       aria-hidden="true"
-      className="pointer-events-none fixed inset-0 z-0 h-full w-full"
+      className="pointer-events-none fixed inset-0 z-0 h-full w-full will-change-transform [contain:strict]"
     />
   );
 }

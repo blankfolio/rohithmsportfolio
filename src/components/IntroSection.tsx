@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { motion, useScroll, useTransform, useSpring, useReducedMotion } from 'motion/react';
+import { motion, useScroll, useTransform, useReducedMotion } from 'motion/react';
 import { MapPin, ArrowUpRight } from 'lucide-react';
 import { ASSETS, SPECIALISATIONS, ProjectCategory } from '../data/portfolioData';
 
@@ -19,17 +19,10 @@ export function IntroSection({ activeFilter = 'ALL', onSelectSpecialisation }: I
     target: sectionRef,
     offset: ['start end', 'end start'],
   });
-  const smoothScroll = useSpring(scrollYProgress, {
-    stiffness: 105,
-    damping: 28,
-    mass: 0.55,
-    restDelta: 0.0005,
-  });
-
-  const leftColY = useTransform(smoothScroll, [0, 1], [28, -26]);
-  const rightColY = useTransform(smoothScroll, [0, 1], [32, -30]);
-  const rowOneDriftX = useTransform(smoothScroll, [0, 1], [-12, 12]);
-  const rowTwoDriftX = useTransform(smoothScroll, [0, 1], [12, -12]);
+  const leftColY = useTransform(scrollYProgress, [0, 1], [24, -22]);
+  const rightColY = useTransform(scrollYProgress, [0, 1], [26, -24]);
+  const rowOneDriftX = useTransform(scrollYProgress, [0, 1], [-10, 10]);
+  const rowTwoDriftX = useTransform(scrollYProgress, [0, 1], [10, -10]);
 
   return (
     <section

@@ -4,8 +4,6 @@ import {
   AnimatePresence,
   useScroll,
   useTransform,
-  useSpring,
-  useVelocity,
   useReducedMotion,
 } from 'motion/react';
 import { ArrowUpRight, X, Check, Copy, Mail, Settings2, AlertCircle } from 'lucide-react';
@@ -53,24 +51,11 @@ export function ContactSection({
     target: sectionRef,
     offset: ['start end', 'end start'],
   });
-  const smoothScroll = useSpring(scrollYProgress, {
-    stiffness: 105,
-    damping: 28,
-    mass: 0.55,
-    restDelta: 0.0005,
-  });
-  const headingY = useTransform(smoothScroll, [0, 1], [26, -22]);
-  const starburstRotate = useTransform(smoothScroll, [0, 1], [-24, 48]);
-  const socialRowY = useTransform(smoothScroll, [0, 0.5, 1], [28, 0, -26]);
-  const socialRowScale = useTransform(smoothScroll, [0, 0.5, 1], [0.94, 1.04, 0.95]);
-  const scrollVelocity = useVelocity(smoothScroll);
-  const smoothVelocity = useSpring(scrollVelocity, {
-    stiffness: 120,
-    damping: 28,
-    mass: 0.55,
-    restDelta: 0.0005,
-  });
-  const socialRowRotate = useTransform(smoothVelocity, [-1.5, 0, 1.5], [-3.5, 0, 3.5]);
+  const headingY = useTransform(scrollYProgress, [0, 1], [22, -18]);
+  const starburstRotate = useTransform(scrollYProgress, [0, 1], [-20, 40]);
+  const socialRowY = useTransform(scrollYProgress, [0, 0.5, 1], [22, 0, -20]);
+  const socialRowScale = useTransform(scrollYProgress, [0, 0.5, 1], [0.96, 1.03, 0.96]);
+  const socialRowRotate = useTransform(scrollYProgress, [0, 0.5, 1], [-1.5, 0, 1.5]);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingLinks, setEditingLinks] = useState(false);

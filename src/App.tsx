@@ -81,6 +81,7 @@ import {
   loadStoredContact,
   loadStoredProjects,
 } from './data/portfolioData';
+import { dedupeProjects } from './utils/dedupeProjects';
 
 const THEME_STORAGE_KEY = 'rohith_folio_theme_v1';
 const AVAILABILITY_STORAGE_KEY = 'rohith_folio_availability_v1';
@@ -459,10 +460,11 @@ export default function App() {
     [scrollToSection]
   );
 
-  const visibleCarouselProjects = useMemo(
-    () => (activeFilter === 'ALL' ? projects : projects.filter((p) => p.category === activeFilter)),
-    [projects, activeFilter]
-  );
+  const visibleCarouselProjects = useMemo(() => {
+    const raw =
+      activeFilter === 'ALL' ? projects : projects.filter((p) => p.category === activeFilter);
+    return dedupeProjects(raw);
+  }, [projects, activeFilter]);
 
   const selectedProject =
     selectedProjectId ? projects.find((p) => p.id === selectedProjectId) || null : null;

@@ -17,6 +17,7 @@ import {
   loadAllCachedGalleryItems,
   predecodeImageUrl,
 } from '../services/projectPreviewCache';
+import { dedupeProjects } from '../utils/dedupeProjects';
 
 interface ProjectsCarouselSectionProps {
   projects: ProjectItem[];
@@ -134,28 +135,16 @@ function CarouselCard({
     return Math.max(1, Math.round(40 - absD * 10));
   });
 
-  // Only the center/top poster stays sharp and in full color; posters behind it are B&W and blurred
-  const imageFilter = useTransform(smoothIndex, (current) => {
+  // GPU-composited dim veil instead of expensive per-frame CSS blur() rasterization
+  const veilOpacity = useTransform(smoothIndex, (current) => {
     const absD = Math.abs(getCircularDelta(index, current, total));
-    const grayscale = interpolateCurve(absD, [
+    return interpolateCurve(absD, [
       [0, 0],
-      [0.32, 0],
-      [0.72, 100],
-      [1, 100],
+      [0.35, 0],
+      [1, 0.28],
+      [2, 0.42],
+      [3, 0.54],
     ]);
-    const contrast = interpolateCurve(absD, [
-      [0, 100],
-      [0.72, 106],
-      [1, 106],
-    ]);
-    const blur = interpolateCurve(absD, [
-      [0, 0],
-      [0.32, 0],
-      [1, 3.2],
-      [2, 5.5],
-      [3, 8],
-    ]);
-    return `grayscale(${grayscale.toFixed(1)}%) contrast(${contrast.toFixed(1)}%) blur(${blur.toFixed(2)}px)`;
   });
 
   const activeCoverSrc = coverSrc;
@@ -164,47 +153,44 @@ function CarouselCard({
     <motion.article
       onClick={onSelect}
       style={{ x, scale, opacity, zIndex }}
-      className={`group absolute flex aspect-[4/5] w-[230px] sm:w-[295px] md:w-[345px] lg:w-[375px] flex-col overflow-hidden rounded-[20px] sm:rounded-[24px] will-change-transform transition-shadow duration-300 cursor-pointer ${
+      className={`group absolute flex aspect-[4/5] w-[230px] sm:w-[295px] md:w-[345px] lg:w-[375px] flex-col overflow-hidden rounded-[20px] sm:rounded-[24px] will-change-transform cursor-pointer [backface-visibility:hidden] ${
         activeCoverSrc ? 'bg-transparent' : 'bg-[var(--bg-card)]'
       } ${
         isCenter
-          ? 'shadow-[0_18px_40px_rgba(0,0,0,0.22)] dark:shadow-[0_20px_44px_rgba(0,0,0,0.65)]'
-          : 'shadow-[0_10px_24px_rgba(0,0,0,0.12)] dark:shadow-[0_12px_28px_rgba(0,0,0,0.45)]'
+          ? 'shadow-[0_18px_36px_rgba(0,0,0,0.22)] dark:shadow-[0_20px_40px_rgba(0,0,0,0.6)]'
+          : 'shadow-[0_8px_20px_rgba(0,0,0,0.12)] dark:shadow-[0_10px_22px_rgba(0,0,0,0.4)]'
       }`}
     >
       {activeCoverSrc ? (
-        <motion.div
-          style={{ filter: imageFilter }}
-          className="relative h-full w-full overflow-hidden rounded-[20px] sm:rounded-[24px] will-change-[filter]"
-        >
-          <AnimatePresence initial={false}>
-            <motion.img
-              key={`${slideKey}-cover`}
-              src={activeCoverSrc}
-              alt={project.title || `Project ${project.slotNumber}`}
-              draggable={false}
-              loading="eager"
-              decoding="async"
-              referrerPolicy="no-referrer"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
-              className={`absolute inset-0 h-full w-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                isCenter ? 'group-hover:scale-[1.02]' : 'scale-[1.04]'
-              }`}
-            />
-          </AnimatePresence>
+        <div className="relative h-full w-full overflow-hidden rounded-[20px] sm:rounded-[24px]">
+          <img
+            src={activeCoverSrc}
+            alt={project.title || `Project ${project.slotNumber}`}
+            draggable={false}
+            loading="eager"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            className={`h-full w-full object-cover transition-[transform,filter] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              isCenter
+                ? 'grayscale-0 contrast-100 scale-100 group-hover:scale-[1.02]'
+                : 'grayscale contrast-[1.04] scale-[1.03]'
+            }`}
+          />
+          <motion.div
+            aria-hidden="true"
+            style={{ opacity: veilOpacity }}
+            className="pointer-events-none absolute inset-0 bg-[#111111]"
+          />
           {folderItemCount > 1 && (
             <span
               aria-label={`Folder with ${folderItemCount} works`}
-              className="pointer-events-none absolute bottom-3 right-3 inline-flex items-center gap-1 rounded-md border border-white/25 bg-black/55 px-2 py-0.5 text-[10px] font-extrabold tracking-wider text-white backdrop-blur-sm"
+              className="pointer-events-none absolute bottom-3 right-3 inline-flex items-center gap-1 rounded-md border border-white/25 bg-black/75 px-2 py-0.5 text-[10px] font-extrabold tracking-wider text-white"
             >
               <Layers className="h-3 w-3" aria-hidden="true" />
               <span className="tabular-nums">{folderItemCount}</span>
             </span>
           )}
-        </motion.div>
+        </div>
       ) : (
         <div className="flex h-full w-full flex-col items-center justify-between p-5 sm:p-6 text-center">
           <div className="flex w-full items-center justify-between text-[11px] font-bold tracking-wider text-[var(--ink-secondary)]">
@@ -253,16 +239,10 @@ export function ProjectsCarouselSection({
     target: sectionRef,
     offset: ['start end', 'end start'],
   });
-  const smoothScroll = useSpring(scrollYProgress, {
-    stiffness: 105,
-    damping: 28,
-    mass: 0.55,
-    restDelta: 0.0005,
-  });
-  const headingY = useTransform(smoothScroll, [0, 1], [22, -20]);
-  const stageY = useTransform(smoothScroll, [0, 1], [30, -24]);
-  const stageScale = useTransform(smoothScroll, [0, 0.5, 1], [0.96, 1, 0.97]);
-  const ornamentRotate = useTransform(smoothScroll, [0, 1], [-18, 22]);
+  const headingY = useTransform(scrollYProgress, [0, 1], [20, -18]);
+  const stageY = useTransform(scrollYProgress, [0, 1], [26, -20]);
+  const stageScale = useTransform(scrollYProgress, [0, 0.5, 1], [0.97, 1, 0.98]);
+  const ornamentRotate = useTransform(scrollYProgress, [0, 1], [-16, 20]);
 
   const [galleryItemsByProject, setGalleryItemsByProject] = useState<
     Record<string, ProjectMediaItem[]>
@@ -330,20 +310,15 @@ export function ProjectsCarouselSection({
     return map;
   }, [visualsByProjectId]);
 
-  // Show strictly each isolated work and each folder's selected cover once — never cycle inner folder images on the carousel stage
+  // Show strictly one copy of each isolated work and each folder's selected cover — never duplicate or cycle inner images
   const carouselSlides = useMemo<CarouselSlideItem[]>(() => {
     const filtered =
       activeFilter === 'ALL' ? projects : projects.filter((p) => p.category === activeFilter);
     if (filtered.length === 0) return [];
 
-    const ordered = [...filtered].sort(
-      (a, b) =>
-        (a.orderIndex ?? 0) - (b.orderIndex ?? 0) ||
-        (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0)
-    );
-
-    return ordered.map((source, idx) => ({
-      slideKey: `${source.id}__slide_${idx}`,
+    const unique = dedupeProjects(filtered);
+    return unique.map((source) => ({
+      slideKey: source.id,
       project: source,
       occurrenceIndex: 0,
     }));
@@ -375,10 +350,10 @@ export function ProjectsCarouselSection({
 
   const targetProgress = useMotionValue(initialIndex);
   const smoothIndex = useSpring(targetProgress, {
-    stiffness: 110,
-    damping: 26,
-    mass: 0.8,
-    restDelta: 0.0004,
+    stiffness: 150,
+    damping: 28,
+    mass: 0.6,
+    restDelta: 0.001,
   });
 
   const pointerStartX = useRef<number | null>(null);
