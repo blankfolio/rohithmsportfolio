@@ -15,7 +15,7 @@ import { Footer } from './components/Footer';
 import { ScrollToTopButton } from './components/ScrollToTopButton';
 import { ScrollProgressBar } from './components/ScrollProgressBar';
 import { ProjectDetailModal } from './components/ProjectDetailModal';
-import { AllProjectsModal } from './components/AllProjectsModal';
+import { WorksArchivePage } from './components/WorksArchivePage';
 import { HireMeModal } from './components/HireMeModal';
 import {
   ManualUploadModal,
@@ -39,6 +39,7 @@ import {
   deleteProjectGalleryImage,
   deleteProjectRecord,
   fetchProjectGalleryItems,
+  fetchProjectsOnce,
   HireInquiryRecord,
   loadLocalUserRating,
   loadLocalUserRatingEmail,
@@ -124,7 +125,9 @@ export default function App() {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [selectedInitialVisualIndex, setSelectedInitialVisualIndex] = useState<number>(0);
   const [galleryRefreshToken, setGalleryRefreshToken] = useState<number>(0);
-  const [viewAllOpen, setViewAllOpen] = useState(false);
+  const [viewAllOpen, setViewAllOpen] = useState(
+    () => typeof window !== 'undefined' && window.location.hash.toLowerCase() === '#works'
+  );
   const [hireMeOpen, setHireMeOpen] = useState(false);
   const [ratingModalOpen, setRatingModalOpen] = useState(false);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
@@ -239,9 +242,25 @@ export default function App() {
       },
       () => {
         setProjects((prev) => (prev.length > 0 ? prev : INITIAL_PROJECTS));
-        setProjectsInDb(false);
+        setProjectsInDb((prev) => (prev === true ? prev : false));
       }
     );
+
+    const handleOnlineReconnect = () => {
+      void fetchProjectsOnce(isOwner)
+        .then((res) => {
+          if (res.hasRemoteDocs) {
+            setProjects(res.projects);
+            setFirestoreProjectIds(res.existingIds);
+            setProjectsInDb(true);
+            setGalleryRefreshToken((n) => n + 1);
+          }
+        })
+        .catch(() => {
+          // Will retry on next reconnect or listener push
+        });
+    };
+    window.addEventListener('online', handleOnlineReconnect);
 
     const unsubRatings = subscribePortfolioRatings(
       (summary) => {
@@ -267,6 +286,7 @@ export default function App() {
     );
 
     return () => {
+      window.removeEventListener('online', handleOnlineReconnect);
       unsubAvailability();
       unsubContact();
       unsubProjects();
@@ -332,17 +352,17 @@ export default function App() {
   }, [isOwner, user]);
 
   useEffect(() => {
-    const checkOwnerTrigger = () => {
-      const hashMatch = window.location.hash.toLowerCase() === '#owner';
+    const syncHashState = () => {
+      const hash = window.location.hash.toLowerCase();
       const searchParams = new URLSearchParams(window.location.search);
-      const queryMatch = searchParams.has('owner');
-      if (hashMatch || queryMatch) {
+      if (hash === '#owner' || searchParams.has('owner')) {
         setOwnerModalOpen(true);
       }
+      setViewAllOpen(hash === '#works');
     };
 
-    checkOwnerTrigger();
-    window.addEventListener('hashchange', checkOwnerTrigger);
+    syncHashState();
+    window.addEventListener('hashchange', syncHashState);
 
     const handleKeyShortcut = (e: KeyboardEvent) => {
       const isLoginShortcut =
@@ -356,7 +376,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyShortcut);
     return () => {
-      window.removeEventListener('hashchange', checkOwnerTrigger);
+      window.removeEventListener('hashchange', syncHashState);
       window.removeEventListener('keydown', handleKeyShortcut);
     };
   }, []);
@@ -435,16 +455,44 @@ export default function App() {
     }, 420);
   }, [theme]);
 
-  const scrollToSection = useCallback((sectionId: string) => {
-    if (sectionId === 'top') {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
+  const openWorksArchive = useCallback(() => {
+    setViewAllOpen(true);
+    if (typeof window !== 'undefined' && window.location.hash.toLowerCase() !== '#works') {
+      window.history.pushState(null, '', '#works');
     }
-    const el = document.getElementById(sectionId);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  const closeWorksArchive = useCallback(() => {
+    setViewAllOpen(false);
+    if (typeof window !== 'undefined' && window.location.hash.toLowerCase() === '#works') {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
     }
   }, []);
+
+  const scrollToSection = useCallback(
+    (sectionId: string) => {
+      const performScroll = () => {
+        if (sectionId === 'top') {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          return;
+        }
+        const el = document.getElementById(sectionId);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      };
+
+      if (viewAllOpen) {
+        closeWorksArchive();
+        window.setTimeout(performScroll, 60);
+        return;
+      }
+
+      performScroll();
+    },
+    [viewAllOpen, closeWorksArchive]
+  );
 
   const handleSelectSpecialisation = useCallback(
     (category: ProjectCategory) => {
@@ -1086,11 +1134,11 @@ export default function App() {
       createdAtMs: Date.now(),
     };
     setProjects((prev) => [...prev, newProject]);
-    setViewAllOpen(false);
+    closeWorksArchive();
     setSelectedInitialVisualIndex(0);
     setSelectedProjectId(newProject.id);
     await saveProjectRecord(newProject, nextOrderIndex, user.uid, false);
-  }, [isOwner, user, projects, activeFilter]);
+  }, [isOwner, user, projects, activeFilter, closeWorksArchive]);
 
   const handleDeleteProject = useCallback(
     async (projectId: string) => {
@@ -1194,13 +1242,6 @@ export default function App() {
     [isOwner, user]
   );
 
-  const handleResetProjects = useCallback(async () => {
-    if (!isOwner || !user) return;
-    const currentIds = Array.from(firestoreProjectIds);
-    await Promise.all(currentIds.map((id) => deleteProjectRecord(id)));
-    await seedProjectsToFirestore(INITIAL_PROJECTS, user.uid);
-  }, [isOwner, user, firestoreProjectIds]);
-
   const handleRatePortfolio = useCallback(async (rating: RatingValue, email: string) => {
     setRatingSubmitting(true);
     try {
@@ -1273,39 +1314,63 @@ export default function App() {
           />
 
           <main className="relative z-10">
-            <HeroSection />
-            <EditorialRibbon />
-            <IntroSection
-              activeFilter={activeFilter}
-              onSelectSpecialisation={handleSelectSpecialisation}
-            />
-            <ProjectsCarouselSection
-              projects={projects}
-              activeFilter={activeFilter}
-              isOwner={isOwner}
-              isLoadingProjects={projectsInDb === null && projects.length === 0}
-              galleryRefreshToken={galleryRefreshToken}
-              onClearFilter={() => setActiveFilter('ALL')}
-              onOpenProject={(id, visualIdx = 0) => {
-                setSelectedInitialVisualIndex(visualIdx);
-                setSelectedProjectId(id);
-              }}
-              onOpenViewAll={() => setViewAllOpen(true)}
-              onOpenUploadWork={() => openUploadModal(null)}
-            />
-            <AboutSection />
-            <RatingSection
-              summary={ratingSummary}
-              onOpenModal={() => setRatingModalOpen(true)}
-            />
-            <ContactSection
-              contactConfig={contactConfig}
-              isOwner={isOwner}
-              onUpdateContactConfig={handleUpdateContactConfig}
-              onModalOpenChange={setContactModalOpen}
-              onOpenGetInTouch={() => setHireMeOpen(true)}
-              openEditLinksSignal={editContactSignal}
-            />
+            {viewAllOpen ? (
+              <WorksArchivePage
+                projects={projects}
+                initialFilter={activeFilter}
+                isOwner={isOwner}
+                isLoadingProjects={projectsInDb === null && projects.length === 0}
+                galleryRefreshToken={galleryRefreshToken}
+                onBackHome={() => {
+                  closeWorksArchive();
+                  window.scrollTo({ top: 0, behavior: 'auto' });
+                }}
+                onSelectProject={(id, visualIdx = 0) => {
+                  setSelectedInitialVisualIndex(visualIdx);
+                  setSelectedProjectId(id);
+                }}
+                onAddProject={handleAddProject}
+                onOpenUploadWork={(colId) => openUploadModal(colId ?? null)}
+                onOpenCreateCollection={() => openCreateCollectionModal([])}
+                onOpenEditCollection={(col) => openEditCollectionModal(col)}
+              />
+            ) : (
+              <>
+                <HeroSection />
+                <EditorialRibbon />
+                <IntroSection
+                  activeFilter={activeFilter}
+                  onSelectSpecialisation={handleSelectSpecialisation}
+                />
+                <ProjectsCarouselSection
+                  projects={projects}
+                  activeFilter={activeFilter}
+                  isOwner={isOwner}
+                  isLoadingProjects={projectsInDb === null && projects.length === 0}
+                  galleryRefreshToken={galleryRefreshToken}
+                  onClearFilter={() => setActiveFilter('ALL')}
+                  onOpenProject={(id, visualIdx = 0) => {
+                    setSelectedInitialVisualIndex(visualIdx);
+                    setSelectedProjectId(id);
+                  }}
+                  onOpenViewAll={openWorksArchive}
+                  onOpenUploadWork={() => openUploadModal(null)}
+                />
+                <AboutSection />
+                <RatingSection
+                  summary={ratingSummary}
+                  onOpenModal={() => setRatingModalOpen(true)}
+                />
+                <ContactSection
+                  contactConfig={contactConfig}
+                  isOwner={isOwner}
+                  onUpdateContactConfig={handleUpdateContactConfig}
+                  onModalOpenChange={setContactModalOpen}
+                  onOpenGetInTouch={() => setHireMeOpen(true)}
+                  openEditLinksSignal={editContactSignal}
+                />
+              </>
+            )}
           </main>
 
           <Footer
@@ -1341,25 +1406,6 @@ export default function App() {
           onDeleteGalleryImage={handleDeleteGalleryImage}
           onUpdateGalleryCaption={handleUpdateGalleryCaption}
           onSaveCoverCaption={handleSaveCoverCaption}
-        />
-
-        <AllProjectsModal
-          isOpen={viewAllOpen}
-          projects={projects}
-          initialFilter={activeFilter}
-          isOwner={isOwner}
-          galleryRefreshToken={galleryRefreshToken}
-          onClose={() => setViewAllOpen(false)}
-          onSelectProject={(id, visualIdx = 0) => {
-            setViewAllOpen(false);
-            setSelectedInitialVisualIndex(visualIdx);
-            setSelectedProjectId(id);
-          }}
-          onAddProject={handleAddProject}
-          onResetProjects={handleResetProjects}
-          onOpenUploadWork={(colId) => openUploadModal(colId ?? null)}
-          onOpenCreateCollection={() => openCreateCollectionModal([])}
-          onOpenEditCollection={(col) => openEditCollectionModal(col)}
         />
 
         <ManualUploadModal

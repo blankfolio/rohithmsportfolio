@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X,
@@ -130,6 +130,7 @@ export function ProjectDetailModal({
   const [inlineRenameValue, setInlineRenameValue] = useState('');
   const [savingInlineRename, setSavingInlineRename] = useState(false);
   const [movingCollection, setMovingCollection] = useState(false);
+  const swipeStartXRef = useRef<number | null>(null);
 
   const projectId = project?.id || null;
 
@@ -951,24 +952,51 @@ export function ProjectDetailModal({
                 {/* Floating Poster / Project Visual (rendered only if artwork exists) */}
                 {activeVisual && (
                   <div className="relative flex max-w-full flex-col items-center">
-                    <div className="relative flex items-center justify-center">
-                      <AnimatePresence initial={false}>
+                    <div
+                      onTouchStart={(e) => {
+                        swipeStartXRef.current = e.touches[0]?.clientX ?? null;
+                      }}
+                      onTouchEnd={(e) => {
+                        if (swipeStartXRef.current === null) return;
+                        const endX = e.changedTouches[0]?.clientX;
+                        const startX = swipeStartXRef.current;
+                        swipeStartXRef.current = null;
+                        if (typeof endX !== 'number') return;
+                        const dx = endX - startX;
+                        if (Math.abs(dx) < 42) return;
+                        if (dx < 0) {
+                          if (allVisuals.length > 1) {
+                            setActiveVisualIndex((safeVisualIndex + 1) % allVisuals.length);
+                          } else if (canStepProjects) {
+                            onNext();
+                          }
+                        } else if (allVisuals.length > 1) {
+                          setActiveVisualIndex(
+                            (safeVisualIndex - 1 + allVisuals.length) % allVisuals.length
+                          );
+                        } else if (canStepProjects) {
+                          onPrev();
+                        }
+                      }}
+                      className="relative flex items-center justify-center touch-pan-y"
+                    >
+                      <AnimatePresence mode="wait" initial={false}>
                         <motion.img
                           key={activeVisual.key}
                           src={activeVisual.src}
                           alt={`${trimmedTitle || `Project ${project.slotNumber}`} — ${activeVisual.label}`}
                           referrerPolicy="no-referrer"
                           loading="eager"
-                          decoding="sync"
+                          decoding="async"
                           initial={{ opacity: 0, scale: 0.985 }}
                           animate={{ opacity: 1, scale: 1 }}
-                          exit={{ opacity: 0, scale: 0.99, position: 'absolute' }}
-                          transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+                          exit={{ opacity: 0, scale: 0.985 }}
+                          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
                           className={`${
                             allVisuals.length > 1
                               ? 'max-h-[56vh] sm:max-h-[68vh]'
                               : 'max-h-[66vh] sm:max-h-[78vh]'
-                          } w-auto max-w-full rounded-xl object-contain shadow-[0_24px_64px_rgba(0,0,0,0.52)] select-none`}
+                          } w-auto max-w-full rounded-xl object-contain shadow-[0_24px_64px_rgba(0,0,0,0.52)] select-none will-change-transform`}
                         />
                       </AnimatePresence>
 

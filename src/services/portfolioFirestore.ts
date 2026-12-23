@@ -3,8 +3,12 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  getDocsFromServer,
+  limit,
   onSnapshot,
   query,
+  QuerySnapshot,
+  DocumentData,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -129,6 +133,81 @@ export function subscribeContact(
   );
 }
 
+function mapProjectsSnapshot(snapshot: QuerySnapshot<DocumentData>): {
+  rows: ProjectItem[];
+  ids: Set<string>;
+} {
+  const ids = new Set<string>();
+  const rows: ProjectItem[] = [];
+
+  snapshot.forEach((docSnap) => {
+    const d = docSnap.data();
+    ids.add(docSnap.id);
+    const rawCategory = d.category as ProjectCategory;
+    const category = VALID_CATEGORIES.has(rawCategory) ? rawCategory : 'POSTERS DESIGNS';
+    const ts = d.createdAt;
+    const createdAtMs =
+      ts && typeof ts.toMillis === 'function' ? ts.toMillis() : undefined;
+    rows.push({
+      id: docSnap.id,
+      slotNumber: typeof d.slotNumber === 'string' ? d.slotNumber : '01',
+      orderIndex: typeof d.orderIndex === 'number' ? d.orderIndex : 9999,
+      createdAtMs,
+      title: typeof d.title === 'string' ? d.title : `Project ${d.slotNumber || '01'}`,
+      category,
+      description: typeof d.description === 'string' ? d.description : '',
+      imageUrl: typeof d.imageUrl === 'string' ? d.imageUrl : '',
+      additionalImages: Array.isArray(d.additionalImages)
+        ? d.additionalImages.filter((item): item is string => typeof item === 'string')
+        : [],
+      galleryCount: typeof d.galleryCount === 'number' ? d.galleryCount : 0,
+      year: typeof d.year === 'string' ? d.year : '',
+    });
+  });
+
+  rows.sort(
+    (a, b) =>
+      (a.orderIndex ?? 9999) - (b.orderIndex ?? 9999) ||
+      (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0) ||
+      a.slotNumber.localeCompare(b.slotNumber)
+  );
+  return { rows, ids };
+}
+
+export async function fetchProjectsOnce(isOwner: boolean): Promise<{
+  projects: ProjectItem[];
+  existingIds: Set<string>;
+  hasRemoteDocs: boolean;
+}> {
+  const path = 'projects';
+  const projectsRef = collection(db, 'projects');
+  const q = isOwner
+    ? query(projectsRef, limit(200))
+    : query(projectsRef, where('isPublished', '==', true), limit(200));
+
+  try {
+    let snapshot: QuerySnapshot<DocumentData>;
+    try {
+      snapshot = await getDocsFromServer(q);
+    } catch {
+      snapshot = await getDocs(q);
+    }
+
+    if (snapshot.empty) {
+      return { projects: INITIAL_PROJECTS, existingIds: new Set<string>(), hasRemoteDocs: false };
+    }
+
+    const { rows, ids } = mapProjectsSnapshot(snapshot);
+    void saveCachedProjects(rows);
+    rows.forEach((row) => {
+      if (row.imageUrl) predecodeImageUrl(row.imageUrl);
+    });
+    return { projects: rows, existingIds: ids, hasRemoteDocs: true };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
 export function subscribeProjects(
   isOwner: boolean,
   onData: (projects: ProjectItem[], existingIds: Set<string>, hasRemoteDocs: boolean) => void,
@@ -136,50 +215,23 @@ export function subscribeProjects(
 ): Unsubscribe {
   const path = 'projects';
   const projectsRef = collection(db, 'projects');
-  const q = isOwner ? projectsRef : query(projectsRef, where('isPublished', '==', true));
+  const q = isOwner
+    ? query(projectsRef, limit(200))
+    : query(projectsRef, where('isPublished', '==', true), limit(200));
+  let unsubscribed = false;
 
-  return onSnapshot(
+  const unsubscribe = onSnapshot(
     q,
     (snapshot) => {
+      if (unsubscribed) return;
       if (snapshot.empty) {
+        // Avoid flashing empty placeholder cards from an unhydrated local cache before the server replies
+        if (snapshot.metadata.fromCache) return;
         onData(INITIAL_PROJECTS, new Set<string>(), false);
         return;
       }
 
-      const ids = new Set<string>();
-      const rows: ProjectItem[] = [];
-
-      snapshot.forEach((docSnap) => {
-        const d = docSnap.data();
-        ids.add(docSnap.id);
-        const rawCategory = d.category as ProjectCategory;
-        const category = VALID_CATEGORIES.has(rawCategory) ? rawCategory : 'POSTERS DESIGNS';
-        const ts = d.createdAt;
-        const createdAtMs =
-          ts && typeof ts.toMillis === 'function' ? ts.toMillis() : undefined;
-        rows.push({
-          id: docSnap.id,
-          slotNumber: typeof d.slotNumber === 'string' ? d.slotNumber : '01',
-          orderIndex: typeof d.orderIndex === 'number' ? d.orderIndex : 9999,
-          createdAtMs,
-          title: typeof d.title === 'string' ? d.title : `Project ${d.slotNumber || '01'}`,
-          category,
-          description: typeof d.description === 'string' ? d.description : '',
-          imageUrl: typeof d.imageUrl === 'string' ? d.imageUrl : '',
-          additionalImages: Array.isArray(d.additionalImages)
-            ? d.additionalImages.filter((item): item is string => typeof item === 'string')
-            : [],
-          galleryCount: typeof d.galleryCount === 'number' ? d.galleryCount : 0,
-          year: typeof d.year === 'string' ? d.year : '',
-        });
-      });
-
-      rows.sort(
-        (a, b) =>
-          (a.orderIndex ?? 9999) - (b.orderIndex ?? 9999) ||
-          (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0) ||
-          a.slotNumber.localeCompare(b.slotNumber)
-      );
+      const { rows, ids } = mapProjectsSnapshot(snapshot);
       void saveCachedProjects(rows);
       rows.forEach((row) => {
         if (row.imageUrl) predecodeImageUrl(row.imageUrl);
@@ -187,10 +239,28 @@ export function subscribeProjects(
       onData(rows, ids, true);
     },
     (error) => {
-      if (onError) onError(error);
-      handleFirestoreError(error, OperationType.LIST, path);
+      // Fallback to a one-time read for mobile networks where WebChannel streams intermittently drop
+      void fetchProjectsOnce(isOwner)
+        .then((res) => {
+          if (unsubscribed) return;
+          onData(res.projects, res.existingIds, res.hasRemoteDocs);
+        })
+        .catch(() => {
+          if (unsubscribed) return;
+          if (onError) onError(error);
+          try {
+            handleFirestoreError(error, OperationType.LIST, path);
+          } catch {
+            // Logged by handleFirestoreError; avoid crashing listener teardown
+          }
+        });
     }
   );
+
+  return () => {
+    unsubscribed = true;
+    unsubscribe();
+  };
 }
 
 export async function saveAvailabilityStatus(

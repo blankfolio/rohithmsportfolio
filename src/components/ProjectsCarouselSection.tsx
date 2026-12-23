@@ -53,12 +53,30 @@ function interpolateCurve(val: number, points: ReadonlyArray<readonly [number, n
   for (let i = 1; i < points.length; i++) {
     const [x0, y0] = points[i - 1];
     const [x1, y1] = points[i];
+    if (x1 <= x0) continue;
     if (val <= x1) {
       const ratio = (val - x0) / (x1 - x0);
       return y0 + (y1 - y0) * ratio;
     }
   }
   return points[points.length - 1][1];
+}
+
+function getOpacityPoints(total: number): ReadonlyArray<readonly [number, number]> {
+  if (total <= 1) return [[0, 1], [1, 1]];
+  if (total === 2) return [[0, 1], [1, 0.88], [1.2, 0.72]];
+  if (total === 3) return [[0, 1], [1, 0.88], [1.32, 0.3], [1.46, 0]];
+  if (total === 4) return [[0, 1], [1, 0.9], [1.65, 0.45], [1.9, 0]];
+  if (total === 5) return [[0, 1], [1, 0.92], [1.95, 0.55], [2.36, 0]];
+  if (total === 6) return [[0, 1], [1, 0.92], [2, 0.62], [2.6, 0.2], [2.88, 0]];
+  const fadeEdge = Math.max(2.95, total / 2 - 0.18);
+  return [
+    [0, 1],
+    [1, 0.92],
+    [2, 0.65],
+    [2.85, 0.28],
+    [fadeEdge, 0],
+  ];
 }
 
 interface CarouselSlideItem {
@@ -94,11 +112,10 @@ function CarouselCard({
   isOwner,
   onSelect,
 }: CarouselCardProps) {
-  const half = total / 2;
-  const fadeEdge = Math.max(1.2, half - 0.15);
+  const opacityPoints = useMemo(() => getOpacityPoints(total), [total]);
 
   const x = useTransform(smoothIndex, (current) => {
-    const d = getCircularDelta(index, current, total);
+    const d = total <= 1 ? 0 : getCircularDelta(index, current, total);
     const absD = Math.abs(d);
     const mag = interpolateCurve(absD, [
       [0, 0],
@@ -107,11 +124,11 @@ function CarouselCard({
       [3, 148],
       [3.5, 164],
     ]);
-    return `${(d < 0 ? -mag : mag).toFixed(3)}%`;
+    return `${(d < 0 ? -mag : mag).toFixed(2)}%`;
   });
 
   const scale = useTransform(smoothIndex, (current) => {
-    const absD = Math.abs(getCircularDelta(index, current, total));
+    const absD = total <= 1 ? 0 : Math.abs(getCircularDelta(index, current, total));
     return interpolateCurve(absD, [
       [0, 1],
       [1, 0.84],
@@ -122,30 +139,29 @@ function CarouselCard({
   });
 
   const opacity = useTransform(smoothIndex, (current) => {
-    const absD = Math.abs(getCircularDelta(index, current, total));
-    return interpolateCurve(absD, [
-      [0, 1],
-      [1, 0.92],
-      [2, 0.65],
-      [2.85, 0.28],
-      [fadeEdge, 0],
-    ]);
+    const absD = total <= 1 ? 0 : Math.abs(getCircularDelta(index, current, total));
+    return interpolateCurve(absD, opacityPoints);
   });
 
   const zIndex = useTransform(smoothIndex, (current) => {
-    const absD = Math.abs(getCircularDelta(index, current, total));
+    const absD = total <= 1 ? 0 : Math.abs(getCircularDelta(index, current, total));
     return Math.max(1, Math.round(40 - absD * 10));
+  });
+
+  const pointerEvents = useTransform(smoothIndex, (current) => {
+    const absD = total <= 1 ? 0 : Math.abs(getCircularDelta(index, current, total));
+    return absD <= 2.35 ? 'auto' : 'none';
   });
 
   // GPU-composited dim veil instead of expensive per-frame CSS blur() rasterization
   const veilOpacity = useTransform(smoothIndex, (current) => {
-    const absD = Math.abs(getCircularDelta(index, current, total));
+    const absD = total <= 1 ? 0 : Math.abs(getCircularDelta(index, current, total));
     return interpolateCurve(absD, [
       [0, 0],
-      [0.35, 0],
+      [0.32, 0],
       [1, 0.28],
-      [2, 0.42],
-      [3, 0.54],
+      [2, 0.44],
+      [3, 0.58],
     ]);
   });
 
@@ -154,7 +170,7 @@ function CarouselCard({
   return (
     <motion.article
       onClick={onSelect}
-      style={{ x, scale, opacity, zIndex }}
+      style={{ x, scale, opacity, zIndex, pointerEvents }}
       className={`group absolute flex aspect-[4/5] w-[230px] sm:w-[295px] md:w-[345px] lg:w-[375px] flex-col overflow-hidden rounded-[20px] sm:rounded-[24px] will-change-transform cursor-pointer [backface-visibility:hidden] ${
         activeCoverSrc ? 'bg-transparent' : 'bg-[var(--bg-card)]'
       } ${
@@ -172,10 +188,8 @@ function CarouselCard({
             loading="eager"
             decoding="async"
             referrerPolicy="no-referrer"
-            className={`h-full w-full object-cover transition-[transform,filter] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-              isCenter
-                ? 'grayscale-0 contrast-100 scale-100 group-hover:scale-[1.02]'
-                : 'grayscale contrast-[1.04] scale-[1.03]'
+            className={`h-full w-full object-cover transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              isCenter ? 'scale-100 group-hover:scale-[1.02]' : 'scale-[1.02]'
             }`}
           />
           <motion.div
@@ -375,14 +389,16 @@ export function ProjectsCarouselSection({
 
   const targetProgress = useMotionValue(initialIndex);
   const smoothIndex = useSpring(targetProgress, {
-    stiffness: 150,
-    damping: 28,
-    mass: 0.6,
+    stiffness: 185,
+    damping: 30,
+    mass: 0.68,
     restDelta: 0.001,
   });
 
   const pointerStartX = useRef<number | null>(null);
+  const pointerStartTimeRef = useRef<number>(0);
   const dragBaseIndexRef = useRef(initialIndex);
+  const dragStepPxRef = useRef(195);
   const hasDraggedRef = useRef(false);
   const prevFilterRef = useRef(activeFilter);
   const prevTotalRef = useRef(carouselSlides.length);
@@ -390,62 +406,74 @@ export function ProjectsCarouselSection({
 
   useEffect(() => {
     let cancelled = false;
-    const targets = projects.filter((p) => (p.galleryCount || 0) > 0);
 
-    if (targets.length === 0) {
-      return;
-    }
+    const loadGalleries = (forceRefresh = false) => {
+      const targets = projects.filter(
+        (p) =>
+          (p.galleryCount || 0) > 0 ||
+          p.id.startsWith('col_') ||
+          p.id.startsWith('evt_') ||
+          p.id.startsWith('dir_')
+      );
+      if (targets.length === 0) return;
 
-    // Prioritize center and visible projects first so the primary preview is ready immediately
-    const midIdx = Math.floor(targets.length / 2);
-    const prioritizedTargets = [...targets].sort((a, b) => {
-      const idxA = targets.indexOf(a);
-      const idxB = targets.indexOf(b);
-      return Math.abs(idxA - midIdx) - Math.abs(idxB - midIdx);
-    });
+      // Prioritize center and visible projects first so the primary preview is ready immediately
+      const midIdx = Math.floor(targets.length / 2);
+      const prioritizedTargets = [...targets].sort((a, b) => {
+        const idxA = targets.indexOf(a);
+        const idxB = targets.indexOf(b);
+        return Math.abs(idxA - midIdx) - Math.abs(idxB - midIdx);
+      });
 
-    prioritizedTargets.forEach((proj) => {
-      const cacheKey = `${proj.galleryCount || 0}_${proj.imageUrl.slice(0, 24)}`;
-      if (galleryCacheKeyRef.current[proj.id] === cacheKey) {
-        return;
-      }
+      prioritizedTargets.forEach((proj) => {
+        const cacheKey = `${proj.galleryCount || 0}_${proj.imageUrl.length}_${proj.imageUrl.slice(-24)}_${galleryRefreshToken}`;
+        if (!forceRefresh && galleryCacheKeyRef.current[proj.id] === cacheKey) {
+          return;
+        }
 
-      void fetchProjectGalleryItems(proj.id, isOwner)
-        .then((items) => {
-          if (cancelled) return;
-          galleryCacheKeyRef.current[proj.id] = cacheKey;
-          items.forEach((item) => predecodeImageUrl(item.imageUrl));
-          setGalleryItemsByProject((prev) => {
-            const existing = prev[proj.id];
-            if (
-              existing &&
-              existing.length === items.length &&
-              existing.every(
-                (val, i) =>
-                  val.id === items[i].id &&
-                  val.imageUrl === items[i].imageUrl &&
-                  val.caption === items[i].caption
-              )
-            ) {
-              return prev;
-            }
-            return { ...prev, [proj.id]: items };
+        void fetchProjectGalleryItems(proj.id, isOwner)
+          .then((items) => {
+            if (cancelled) return;
+            galleryCacheKeyRef.current[proj.id] = cacheKey;
+            items.forEach((item) => predecodeImageUrl(item.imageUrl));
+            setGalleryItemsByProject((prev) => {
+              const existing = prev[proj.id];
+              if (
+                existing &&
+                existing.length === items.length &&
+                existing.every(
+                  (val, i) =>
+                    val.id === items[i].id &&
+                    val.imageUrl === items[i].imageUrl &&
+                    val.caption === items[i].caption
+                )
+              ) {
+                return prev;
+              }
+              return { ...prev, [proj.id]: items };
+            });
+          })
+          .catch(() => {
+            // Leave cacheKey unset so next online/refresh pass retries automatically
           });
-        })
-        .catch(() => {
-          // Ignore transient fetch failure; project cover still displays
-        });
-    });
+      });
+    };
+
+    loadGalleries(false);
+    const handleOnline = () => loadGalleries(true);
+    window.addEventListener('online', handleOnline);
 
     return () => {
       cancelled = true;
+      window.removeEventListener('online', handleOnline);
     };
-  }, [projects, isOwner]);
+  }, [projects, isOwner, galleryRefreshToken]);
 
   useEffect(() => {
     const filterChanged = prevFilterRef.current !== activeFilter;
-    const becamePopulated = prevTotalRef.current === 0 && carouselSlides.length > 0;
-    const shrankBelow = carouselSlides.length > 0 && virtualIndex >= carouselSlides.length;
+    const prevTotal = prevTotalRef.current;
+    const becamePopulated = prevTotal === 0 && carouselSlides.length > 0;
+    const totalChanged = prevTotal !== carouselSlides.length && carouselSlides.length > 0;
 
     prevFilterRef.current = activeFilter;
     prevTotalRef.current = carouselSlides.length;
@@ -455,11 +483,16 @@ export function ProjectsCarouselSection({
       setVirtualIndex(centerIdx);
       targetProgress.set(centerIdx);
       smoothIndex.jump(centerIdx);
-    } else if (shrankBelow) {
-      const clamped = Math.max(0, carouselSlides.length - 1);
-      setVirtualIndex(clamped);
-      targetProgress.set(clamped);
-      smoothIndex.jump(clamped);
+    } else if (totalChanged) {
+      // Preserve the visible wrapped slide position only when the slide count changes (never clamp unbounded rotation!)
+      const wrapped =
+        ((virtualIndex % carouselSlides.length) + carouselSlides.length) %
+        carouselSlides.length;
+      if (wrapped !== virtualIndex) {
+        setVirtualIndex(wrapped);
+        targetProgress.set(wrapped);
+        smoothIndex.jump(wrapped);
+      }
     }
   }, [activeFilter, carouselSlides.length, virtualIndex, targetProgress, smoothIndex]);
 
@@ -522,48 +555,74 @@ export function ProjectsCarouselSection({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button')) return;
+    if (carouselSlides.length <= 1) return;
     pointerStartX.current = e.clientX;
+    pointerStartTimeRef.current = performance.now();
     dragBaseIndexRef.current = virtualIndex;
+    const width = e.currentTarget.clientWidth || 360;
+    dragStepPxRef.current = Math.max(115, Math.min(195, Math.round(width * 0.34)));
     hasDraggedRef.current = false;
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (pointerStartX.current === null) return;
     const dx = e.clientX - pointerStartX.current;
-    if (Math.abs(dx) > 8) {
+    if (Math.abs(dx) > 7) {
       hasDraggedRef.current = true;
       setIsDragging(true);
       if (!e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.setPointerCapture(e.pointerId);
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore synthetic pointer capture failures on older mobile WebViews
+        }
       }
     }
     if (!hasDraggedRef.current) return;
-    const clampedDx = Math.max(-320, Math.min(320, dx));
-    targetProgress.set(dragBaseIndexRef.current - clampedDx / 195);
+    const stepPx = dragStepPxRef.current;
+    const maxPull = stepPx * 1.8;
+    const clampedDx = Math.max(-maxPull, Math.min(maxPull, dx));
+    targetProgress.set(dragBaseIndexRef.current - clampedDx / stepPx);
   };
 
   const handlePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
     if (pointerStartX.current === null) return;
     const dx = e.clientX - pointerStartX.current;
+    const dt = Math.max(1, performance.now() - pointerStartTimeRef.current);
+    const velocity = dx / dt; // px per ms
     const wasDragging = hasDraggedRef.current;
+    const stepPx = dragStepPxRef.current;
     pointerStartX.current = null;
     setIsDragging(false);
 
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore release errors
+      }
     }
 
     if (!wasDragging) return;
 
-    if (dx < -40) {
-      const steps = Math.max(1, Math.round(-dx / 195));
+    const isFastLeftFlick = velocity < -0.28 && dx < -18;
+    const isFastRightFlick = velocity > 0.28 && dx > 18;
+    const snapThreshold = Math.max(28, Math.round(stepPx * 0.24));
+
+    if (dx < -snapThreshold || isFastLeftFlick) {
+      const steps = Math.max(1, Math.round(-dx / stepPx));
       setVirtualIndex(dragBaseIndexRef.current + steps);
-    } else if (dx > 40) {
-      const steps = Math.max(1, Math.round(dx / 195));
+    } else if (dx > snapThreshold || isFastRightFlick) {
+      const steps = Math.max(1, Math.round(dx / stepPx));
       setVirtualIndex(dragBaseIndexRef.current - steps);
     } else {
       targetProgress.set(dragBaseIndexRef.current);
     }
+
+    // Clear drag flag after the trailing click event tick so subsequent taps always work
+    window.setTimeout(() => {
+      hasDraggedRef.current = false;
+    }, 0);
   };
 
   const handleCardSelect = (slide: CarouselSlideItem, index: number) => {
@@ -771,15 +830,13 @@ export function ProjectsCarouselSection({
               </>
             )}
 
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={activeFilter}
-                initial={{ opacity: 0, scale: 0.97 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.97 }}
-                transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-                className="relative flex h-full w-full items-center justify-center"
-              >
+            <motion.div
+              key={activeFilter}
+              initial={{ opacity: 0, scale: 0.985 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+              className="relative flex h-full w-full items-center justify-center"
+            >
                 {carouselSlides.length === 0 && isLoadingProjects ? (
                   <div
                     aria-label="Loading creative works"
@@ -844,8 +901,7 @@ export function ProjectsCarouselSection({
                     );
                   })
                 )}
-              </motion.div>
-            </AnimatePresence>
+            </motion.div>
           </div>
         </motion.div>
 
