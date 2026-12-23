@@ -932,23 +932,38 @@ export async function submitPortfolioRating(
 
 export async function clearLegacyPortfolioRatings(): Promise<void> {
   try {
-    const publicSnap = await getDocs(collection(db, 'portfolioRatings'));
-    await Promise.all(
-      publicSnap.docs
-        .filter((docSnap) => !docSnap.id.startsWith(RATING_EPOCH_PREFIX))
-        .map((docSnap) => deleteDoc(doc(db, 'portfolioRatings', docSnap.id)))
+    const publicQuery = query(
+      collection(db, 'portfolioRatings'),
+      where('rating', '>=', 1),
+      where('rating', '<=', 5)
     );
+    const publicSnap = await getDocs(publicQuery);
+    const legacyDocs = publicSnap.docs.filter(
+      (docSnap) => !docSnap.id.startsWith(RATING_EPOCH_PREFIX)
+    );
+    for (let i = 0; i < legacyDocs.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const docSnap of legacyDocs.slice(i, i + 400)) {
+        batch.delete(doc(db, 'portfolioRatings', docSnap.id));
+      }
+      await batch.commit();
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, 'portfolioRatings');
   }
 
   try {
     const votersSnap = await getDocs(collection(db, 'ratingVoters'));
-    await Promise.all(
-      votersSnap.docs
-        .filter((docSnap) => !docSnap.id.startsWith(RATING_EPOCH_PREFIX))
-        .map((docSnap) => deleteDoc(doc(db, 'ratingVoters', docSnap.id)))
+    const legacyVoters = votersSnap.docs.filter(
+      (docSnap) => !docSnap.id.startsWith(RATING_EPOCH_PREFIX)
     );
+    for (let i = 0; i < legacyVoters.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const docSnap of legacyVoters.slice(i, i + 400)) {
+        batch.delete(doc(db, 'ratingVoters', docSnap.id));
+      }
+      await batch.commit();
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, 'ratingVoters');
   }
@@ -956,19 +971,32 @@ export async function clearLegacyPortfolioRatings(): Promise<void> {
 
 export async function clearAllPortfolioRatings(): Promise<void> {
   try {
-    const publicSnap = await getDocs(collection(db, 'portfolioRatings'));
-    await Promise.all(
-      publicSnap.docs.map((docSnap) => deleteDoc(doc(db, 'portfolioRatings', docSnap.id)))
+    const publicQuery = query(
+      collection(db, 'portfolioRatings'),
+      where('rating', '>=', 1),
+      where('rating', '<=', 5)
     );
+    const publicSnap = await getDocs(publicQuery);
+    for (let i = 0; i < publicSnap.docs.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const docSnap of publicSnap.docs.slice(i, i + 400)) {
+        batch.delete(doc(db, 'portfolioRatings', docSnap.id));
+      }
+      await batch.commit();
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, 'portfolioRatings');
   }
 
   try {
     const votersSnap = await getDocs(collection(db, 'ratingVoters'));
-    await Promise.all(
-      votersSnap.docs.map((docSnap) => deleteDoc(doc(db, 'ratingVoters', docSnap.id)))
-    );
+    for (let i = 0; i < votersSnap.docs.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const docSnap of votersSnap.docs.slice(i, i + 400)) {
+        batch.delete(doc(db, 'ratingVoters', docSnap.id));
+      }
+      await batch.commit();
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, 'ratingVoters');
   }

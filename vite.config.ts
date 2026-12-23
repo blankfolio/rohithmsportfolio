@@ -4,8 +4,16 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const repoName = process.env.GITHUB_REPOSITORY?.split('/')[1];
+  const isUserSite = repoName?.toLowerCase().endsWith('.github.io');
+  const pagesBase = repoName
+    ? isUserSite
+      ? '/'
+      : `/${repoName}/`
+    : '/rohithmsportfolio/';
+
   return {
-    base: process.env.GITHUB_PAGES === 'true' ? '/portfolio/' : '/',
+    base: process.env.GITHUB_PAGES === 'true' ? pagesBase : '/',
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {
